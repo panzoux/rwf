@@ -26,12 +26,18 @@ pub struct CanonicalImage {
 }
 
 impl CanonicalImage {
-    /// `None` when a side is 0 or `rgb` is not exactly `width * height * 3` bytes.
+    /// `None` when a side is 0 or larger than [`MAX_SIDE`], or `rgb` is not exactly
+    /// `width * height * 3` bytes.
     pub fn new(width: u32, height: u32, rgb: Vec<u8>) -> Option<Self> {
         let expected = (width as usize)
             .checked_mul(height as usize)?
             .checked_mul(3)?;
-        if width == 0 || height == 0 || rgb.len() != expected {
+        if width == 0
+            || height == 0
+            || width > MAX_SIDE
+            || height > MAX_SIDE
+            || rgb.len() != expected
+        {
             return None;
         }
         Some(Self {
@@ -43,6 +49,12 @@ impl CanonicalImage {
 
     /// Pixel at (`x`, `y`). Callers stay inside `width` × `height`.
     pub fn pixel(&self, x: u32, y: u32) -> (u8, u8, u8) {
+        debug_assert!(
+            x < self.width && y < self.height,
+            "pixel ({x}, {y}) outside {}x{}",
+            self.width,
+            self.height
+        );
         let i = ((y as usize) * (self.width as usize) + x as usize) * 3;
         (self.rgb[i], self.rgb[i + 1], self.rgb[i + 2])
     }
@@ -67,10 +79,12 @@ pub enum FailureKind {
     Unavailable,
 }
 
+/// A preview that could not be produced, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewFailure {
     pub kind: FailureKind,
-    /// One line, shown in the viewer title.
+    /// One line, shown in the viewer title (already trimmed; for ffmpeg errors, the first
+    /// non-empty stderr line).
     pub detail: String,
 }
 
@@ -92,6 +106,7 @@ impl PreviewFailure {
 
 pub type PreviewResult = Result<CanonicalImage, PreviewFailure>;
 
+/// Which ffmpeg invocation a file needs: videos seek into the stream, images do not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
     Image,
@@ -133,6 +148,17 @@ mod tests {
     }
 
     #[test]
+    fn canonical_image_rejects_a_side_over_max_side() {
+        assert!(
+            CanonicalImage::new(MAX_SIDE + 1, 1, vec![0; (MAX_SIDE as usize + 1) * 3]).is_none()
+        );
+        assert!(
+            CanonicalImage::new(1, MAX_SIDE + 1, vec![0; (MAX_SIDE as usize + 1) * 3]).is_none()
+        );
+        assert!(CanonicalImage::new(MAX_SIDE, 1, vec![0; MAX_SIDE as usize * 3]).is_some());
+    }
+
+    #[test]
     fn canonical_image_debug_does_not_dump_pixels() {
         let img = CanonicalImage::new(1, 1, vec![1, 2, 3]).unwrap();
         let s = format!("{img:?}");
@@ -141,7 +167,9 @@ mod tests {
 
     #[test]
     fn pixel_reads_row_major_rgb() {
-        let img = CanonicalImage::new(2, 1, vec![1, 2, 3, 4, 5, 6]).unwrap();
+        let img = CanonicalImage::new(2, 2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).unwrap();
         assert_eq!(img.pixel(1, 0), (4, 5, 6));
+        assert_eq!(img.pixel(0, 1), (7, 8, 9));
+        assert_eq!(img.pixel(1, 1), (10, 11, 12));
     }
 }
