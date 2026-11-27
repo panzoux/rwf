@@ -37,6 +37,7 @@ pub mod log_manager;
 pub mod logging;
 pub mod macro_syntax;
 pub mod magic;
+pub mod media_preview;
 pub mod model;
 pub mod pattern_rename;
 pub mod pipe_to_action;
