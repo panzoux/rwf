@@ -89,6 +89,9 @@ mod archive_integration_tests;
 mod registered_folder_integration_tests;
 
 #[cfg(test)]
+mod viewer_image_tests;
+
+#[cfg(test)]
 mod search_integration_tests;
 
 #[cfg(test)]

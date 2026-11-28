@@ -581,6 +581,7 @@ mod tests {
         state.attach_storage(crate::state::StoragePaths {
             registered_folders: Some(injected.clone()),
             session: None,
+            preview_cache: None,
         });
         confirm_register_folder(&mut state, "Injected Folder");
 

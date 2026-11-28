@@ -955,8 +955,24 @@ impl AppState {
                         crate::job::JobKind::ViewerSearch { .. } => {
                             // Results delivered via ViewerSearchComplete event; nothing to do.
                         }
-                        crate::job::JobKind::LoadImagePreview { .. }
-                        | crate::job::JobKind::SweepPreviewCache { .. } => {}
+                        crate::job::JobKind::LoadImagePreview { .. } => {
+                            // Deliver to the viewer that asked (possibly stashed in a
+                            // background tab); a superseded job finds no owner.
+                            if let crate::job::OpResult::Success(
+                                crate::job::SuccessData::ImagePreview(preview),
+                            ) = result
+                            {
+                                if let Some((viewer, is_live)) =
+                                    self.viewer_for_image_job(*job_id)
+                                {
+                                    viewer.apply_image_preview(preview.clone());
+                                    if is_live {
+                                        result_obj.ui_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        crate::job::JobKind::SweepPreviewCache { .. } => {}
                         crate::job::JobKind::CompareFiles { .. } => {
                             if let crate::job::OpResult::Success(
                                 crate::job::SuccessData::ComparisonResult(diff),

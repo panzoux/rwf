@@ -31,6 +31,8 @@ pub struct StoragePaths {
     pub registered_folders: Option<std::path::PathBuf>,
     /// `session.json`
     pub session: Option<std::path::PathBuf>,
+    /// Preview cache dir (`dirs::cache_dir()/rwf/thumbs`, Phase 7.24); `None` = no cache.
+    pub preview_cache: Option<std::path::PathBuf>,
 }
 
 impl StoragePaths {
@@ -39,6 +41,7 @@ impl StoragePaths {
         Self {
             registered_folders: Some(crate::dialog::RegisteredFolderManager::default_path()),
             session: Some(crate::session::SessionState::default_path()),
+            preview_cache: dirs::cache_dir().map(|d| d.join("rwf").join("thumbs")),
         }
     }
 }
@@ -70,6 +73,8 @@ pub struct AppState {
     pub viewer: Option<ViewerState>,
     /// Job ID of the active viewer file-loading job (for cancel on close)
     pub viewer_job_id: Option<crate::job::JobId>,
+    /// The preview cache sweep runs once per session (Phase 7.24).
+    pub preview_sweep_started: bool,
     /// Job ID of the active background viewer search (for cancel on new search)
     pub viewer_search_job_id: Option<crate::job::JobId>,
     /// Search query being typed in ViewerSearch mode (not yet committed).
@@ -226,6 +231,7 @@ impl AppState {
             navigation_cache: NavigationStateCache::new(),
             viewer: None,
             viewer_job_id: None,
+            preview_sweep_started: false,
             viewer_search_job_id: None,
             viewer_search_input: String::new(),
             viewer_command_input: String::new(),
@@ -348,6 +354,74 @@ impl AppState {
             .iter_mut()
             .find(|t| t.tab_viewer.viewer_job_id == Some(job_id))
             .and_then(|t| t.tab_viewer.viewer.as_mut())
+            .map(|v| (v, false))
+    }
+
+    /// Replace the live viewer with a fresh one on `location` in `mode` and start its
+    /// jobs: always the byte load (Hex/Text need it; Image falls back to Hex), plus the
+    /// preview -- and, once per session, the cache sweep -- in Image mode. Cancels the
+    /// jobs of the viewer it replaces. Callers set layout / UI mode themselves.
+    fn begin_viewer_load(
+        &mut self,
+        location: &crate::model::Location,
+        mode: crate::model::ViewerMode,
+    ) -> StateUpdateResult {
+        use crate::job::{JobKind, JobSpec};
+        if let Some(id) = self.viewer_job_id.take() {
+            self.jobs.request_cancel(id);
+        }
+        if let Some(id) = self.viewer.as_ref().and_then(|v| v.image.as_ref()?.job_id) {
+            self.jobs.request_cancel(id);
+        }
+        let mut viewer = crate::model::ViewerState::new(location.clone());
+        viewer.mode = mode;
+        let threshold = (self.config.viewer_large_file_threshold_mb as usize) * 1024 * 1024;
+        let load = JobSpec::new(JobKind::LoadFileForViewer {
+            location: location.clone(),
+            index_lines: mode == crate::model::ViewerMode::Text,
+            large_file_threshold: threshold,
+        });
+        self.viewer_job_id = Some(load.id);
+        let mut result = StateUpdateResult::with_job(load);
+        if mode == crate::model::ViewerMode::Image {
+            let cache_dir = self.storage.preview_cache.clone();
+            let preview = JobSpec::new(JobKind::LoadImagePreview {
+                location: location.clone(),
+                cache_dir: cache_dir.clone(),
+            });
+            viewer.image = Some(crate::model::ImagePreviewState {
+                job_id: Some(preview.id),
+                result: None,
+            });
+            result.jobs_to_start.push(preview);
+            if let Some(dir) = cache_dir.filter(|_| !self.preview_sweep_started) {
+                self.preview_sweep_started = true;
+                result
+                    .jobs_to_start
+                    .push(JobSpec::new(JobKind::SweepPreviewCache { cache_dir: dir }));
+            }
+        }
+        self.viewer = Some(viewer);
+        result
+    }
+
+    /// The viewer -- live or stashed in a background tab -- whose preview job is `job_id`.
+    /// `None` = superseded (the viewer moved on): drop the result.
+    fn viewer_for_image_job(
+        &mut self,
+        job_id: crate::job::JobId,
+    ) -> Option<(&mut crate::model::viewer::ViewerState, bool)> {
+        let owns = |v: &crate::model::viewer::ViewerState| {
+            v.image.as_ref().and_then(|i| i.job_id) == Some(job_id)
+        };
+        if self.viewer.as_ref().is_some_and(owns) {
+            return self.viewer.as_mut().map(|v| (v, true));
+        }
+        self.tabs
+            .tabs
+            .iter_mut()
+            .filter_map(|t| t.tab_viewer.viewer.as_mut())
+            .find(|v| owns(v))
             .map(|v| (v, false))
     }
 
@@ -912,6 +986,10 @@ pub enum Transition {
         location: crate::model::Location,
     },
     OpenHexViewer {
+        location: crate::model::Location,
+    },
+    /// Open the FullScreen viewer on a media file in Image mode (Phase 7.24).
+    OpenImageViewer {
         location: crate::model::Location,
     },
     OpenSideBySideViewer {

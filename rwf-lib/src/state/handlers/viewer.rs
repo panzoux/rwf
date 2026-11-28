@@ -1,4 +1,3 @@
-use crate::job::JobSpec;
 use crate::state::{AppState, StateUpdateResult, Transition};
 
 impl AppState {
@@ -10,51 +9,22 @@ impl AppState {
             Transition::OpenTextViewer { location } => {
                 self.ui.mode = crate::model::UIMode::Viewer;
                 self.ui.layout.viewer_layout = crate::model::ViewerLayout::FullScreen;
-                let mut viewer = crate::model::ViewerState::new(location.clone());
-                viewer.mode = crate::model::ViewerMode::Text;
-                self.viewer = Some(viewer);
-                let threshold = (self.config.viewer_large_file_threshold_mb as usize) * 1024 * 1024;
-                let job_spec = JobSpec::new(crate::job::JobKind::LoadFileForViewer {
-                    location: location.clone(),
-                    index_lines: true,
-                    large_file_threshold: threshold,
-                });
-                self.viewer_job_id = Some(job_spec.id);
-                Some(StateUpdateResult::with_job(job_spec))
+                Some(self.begin_viewer_load(location, crate::model::ViewerMode::Text))
             }
             Transition::OpenHexViewer { location } => {
                 self.ui.mode = crate::model::UIMode::Viewer;
                 self.ui.layout.viewer_layout = crate::model::ViewerLayout::FullScreen;
-                let mut viewer = crate::model::ViewerState::new(location.clone());
-                viewer.mode = crate::model::ViewerMode::Hex;
-                self.viewer = Some(viewer);
-                let threshold = (self.config.viewer_large_file_threshold_mb as usize) * 1024 * 1024;
-                let job_spec = JobSpec::new(crate::job::JobKind::LoadFileForViewer {
-                    location: location.clone(),
-                    index_lines: false,
-                    large_file_threshold: threshold,
-                });
-                self.viewer_job_id = Some(job_spec.id);
-                Some(StateUpdateResult::with_job(job_spec))
+                Some(self.begin_viewer_load(location, crate::model::ViewerMode::Hex))
+            }
+            Transition::OpenImageViewer { location } => {
+                self.ui.mode = crate::model::UIMode::Viewer;
+                self.ui.layout.viewer_layout = crate::model::ViewerLayout::FullScreen;
+                Some(self.begin_viewer_load(location, crate::model::ViewerMode::Image))
             }
             Transition::ReloadViewer { location, mode } => {
-                // Cancel the previous loading job.
-                if let Some(job_id) = self.viewer_job_id.take() {
-                    self.jobs.request_cancel(job_id);
-                }
-                let mut viewer = crate::model::ViewerState::new(location.clone());
-                viewer.mode = *mode;
-                self.viewer = Some(viewer);
+                // begin_viewer_load cancels the previous viewer's load and preview jobs.
                 self.viewer_search_input.clear();
-                let index_lines = *mode == crate::model::ViewerMode::Text;
-                let threshold = (self.config.viewer_large_file_threshold_mb as usize) * 1024 * 1024;
-                let job_spec = JobSpec::new(crate::job::JobKind::LoadFileForViewer {
-                    location: location.clone(),
-                    index_lines,
-                    large_file_threshold: threshold,
-                });
-                self.viewer_job_id = Some(job_spec.id);
-                Some(StateUpdateResult::with_job(job_spec))
+                Some(self.begin_viewer_load(location, *mode))
             }
             Transition::OpenSideBySideViewer { location, mode } => {
                 // File pane keeps focus; viewer appears alongside it.
@@ -64,17 +34,7 @@ impl AppState {
                 // Pin the viewer to the opposite side of the current active pane.
                 // This stays fixed for the duration of the SideBySide session.
                 self.pin_sbs_anchor();
-                let mut viewer = crate::model::ViewerState::new(location.clone());
-                viewer.mode = *mode;
-                self.viewer = Some(viewer);
-                let threshold = (self.config.viewer_large_file_threshold_mb as usize) * 1024 * 1024;
-                let job_spec = JobSpec::new(crate::job::JobKind::LoadFileForViewer {
-                    location: location.clone(),
-                    index_lines: *mode == crate::model::ViewerMode::Text,
-                    large_file_threshold: threshold,
-                });
-                self.viewer_job_id = Some(job_spec.id);
-                Some(StateUpdateResult::with_job(job_spec))
+                Some(self.begin_viewer_load(location, *mode))
             }
             Transition::CloseViewer => {
                 if let Some(job_id) = self.viewer_job_id.take() {
@@ -82,6 +42,9 @@ impl AppState {
                 }
                 if let Some(job_id) = self.viewer_search_job_id.take() {
                     self.jobs.request_cancel(job_id);
+                }
+                if let Some(id) = self.viewer.as_ref().and_then(|v| v.image.as_ref()?.job_id) {
+                    self.jobs.request_cancel(id);
                 }
                 self.ui.mode = crate::model::UIMode::Normal;
                 self.viewer = None;
@@ -177,12 +140,14 @@ impl AppState {
             }
             Transition::ViewerToggleMode => {
                 if let Some(ref mut viewer) = self.viewer {
-                    viewer.mode = match viewer.mode {
-                        crate::model::ViewerMode::Text => crate::model::ViewerMode::Hex,
-                        crate::model::ViewerMode::Hex => crate::model::ViewerMode::Text,
-                        // Interim (Task 7): Task 8 replaces this with the media cycle
-                        // Image -> Hex -> Text -> Image.
-                        crate::model::ViewerMode::Image => crate::model::ViewerMode::Hex,
+                    use crate::model::ViewerMode;
+                    // Media files (a preview was requested) cycle Image -> Hex -> Text
+                    // -> Image; everything else toggles Text <-> Hex.
+                    viewer.mode = match (viewer.mode, viewer.image.is_some()) {
+                        (ViewerMode::Image, _) => ViewerMode::Hex,
+                        (ViewerMode::Hex, _) => ViewerMode::Text,
+                        (ViewerMode::Text, true) => ViewerMode::Image,
+                        (ViewerMode::Text, false) => ViewerMode::Hex,
                     };
                     viewer.clear_search();
                 }
