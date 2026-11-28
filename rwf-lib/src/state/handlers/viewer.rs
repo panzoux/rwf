@@ -180,6 +180,9 @@ impl AppState {
                     viewer.mode = match viewer.mode {
                         crate::model::ViewerMode::Text => crate::model::ViewerMode::Hex,
                         crate::model::ViewerMode::Hex => crate::model::ViewerMode::Text,
+                        // Interim (Task 7): Task 8 replaces this with the media cycle
+                        // Image -> Hex -> Text -> Image.
+                        crate::model::ViewerMode::Image => crate::model::ViewerMode::Hex,
                     };
                     viewer.clear_search();
                 }

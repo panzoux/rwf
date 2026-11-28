@@ -42,9 +42,10 @@ pub fn render_viewer(
     // Brackets signal that this viewer panel has keyboard focus (SideBySide mode).
     let mode_label = match (viewer.mode, sbs_focused) {
         (ViewerMode::Text, false) => "Text Viewer",
-        (ViewerMode::Hex, false) => "Hex Viewer",
+        // Interim (Task 7): Image renders as Hex until Task 10.
+        (ViewerMode::Hex | ViewerMode::Image, false) => "Hex Viewer",
         (ViewerMode::Text, true) => "[Text Viewer]",
-        (ViewerMode::Hex, true) => "[Hex Viewer]",
+        (ViewerMode::Hex | ViewerMode::Image, true) => "[Hex Viewer]",
     };
 
     // Search count + case label for the title (shown when results exist).
@@ -108,7 +109,7 @@ pub fn render_viewer(
                 format!(" {} | Loading… ", mode_label)
             }
         }
-        ViewerMode::Hex => {
+        ViewerMode::Hex | ViewerMode::Image => {
             if viewer.buffer.is_none() {
                 format!(" {} | Loading… ", mode_label)
             } else {
@@ -156,7 +157,9 @@ pub fn render_viewer(
     // ── Content ───────────────────────────────────────────────────────────────
     match viewer.mode {
         ViewerMode::Text => render_text_content(frame, content_area, viewer, fg, bg),
-        ViewerMode::Hex => render_hex_content(frame, content_area, viewer, fg, bg),
+        ViewerMode::Hex | ViewerMode::Image => {
+            render_hex_content(frame, content_area, viewer, fg, bg)
+        }
     }
 
     // ── Filename bar: path (left) + search status (right) ────────────────────
@@ -249,7 +252,7 @@ pub fn render_viewer(
             let hint = match viewer.mode {
                 ViewerMode::Text =>
                     " b:Hex/Text  e:Encoding  ←/→:Scroll  Shift+←/→/↑/↓:×10  Ctrl+F/Space:PgDn  Ctrl+B:PgUp  /:Search  Ctrl+U:ClearHL  Esc:Close",
-                ViewerMode::Hex =>
+                ViewerMode::Hex | ViewerMode::Image =>
                     " b:Hex/Text  e:Encoding  Shift+↑/↓:×10  PgDn/PgUp  Ctrl+F/Space:PgDn  Ctrl+B:PgUp  /:Search(hex/addr/text)  Ctrl+U:ClearHL  Esc:Close",
             };
             frame.render_widget(

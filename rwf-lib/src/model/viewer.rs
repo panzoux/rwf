@@ -237,6 +237,17 @@ pub struct ViewerState {
     pub address_query: Option<String>,
     /// True while a background search job is running.
     pub is_searching: bool,
+    /// Some only for media files opened in Image mode (Phase 7.24).
+    pub image: Option<ImagePreviewState>,
+}
+
+/// The Image-mode preview attached to a viewer opened on a media file.
+#[derive(Debug, Clone, Default)]
+pub struct ImagePreviewState {
+    /// The running `LoadImagePreview` job; `None` once its result arrived.
+    pub job_id: Option<crate::model::JobId>,
+    /// `None` while loading.
+    pub result: Option<crate::media_preview::PreviewResult>,
 }
 
 /// Digits in the viewer's line-number column for a file of `line_count` lines.
@@ -277,6 +288,26 @@ impl ViewerState {
             is_loading: true,
             address_query: None,
             is_searching: false,
+            image: None,
+        }
+    }
+
+    /// Store a finished preview. A failure while the user is still in Image mode
+    /// falls back to Hex (the reason stays visible through [`Self::image_failure`]).
+    pub fn apply_image_preview(&mut self, result: crate::media_preview::PreviewResult) {
+        if result.is_err() && self.mode == ViewerMode::Image {
+            self.mode = ViewerMode::Hex;
+        }
+        let state = self.image.get_or_insert_with(ImagePreviewState::default);
+        state.job_id = None;
+        state.result = Some(result);
+    }
+
+    /// Why this media file has no picture, if it failed.
+    pub fn image_failure(&self) -> Option<&str> {
+        match self.image.as_ref()?.result.as_ref()? {
+            Err(f) => Some(f.detail.as_str()),
+            Ok(_) => None,
         }
     }
 
@@ -919,6 +950,8 @@ fn find_byte_pattern_ci(haystack: &[u8], lower_needle: &[u8]) -> Vec<(usize, usi
 pub enum ViewerMode {
     Text,
     Hex,
+    /// Picture preview of an image / video file (Phase 7.24).
+    Image,
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -1602,5 +1635,44 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, chunk - 2);
         assert_eq!(hits[0].1, chunk + 2);
+    }
+
+    fn image_viewer() -> ViewerState {
+        let mut v = ViewerState::new(Location::Local(std::path::PathBuf::from("/t/a.png")));
+        v.mode = ViewerMode::Image;
+        v.image = Some(ImagePreviewState {
+            job_id: Some(crate::model::JobId::new()),
+            result: None,
+        });
+        v
+    }
+
+    #[test]
+    fn a_ready_preview_is_stored_and_keeps_image_mode() {
+        let mut v = image_viewer();
+        let img = crate::media_preview::CanonicalImage::new(1, 1, vec![0, 0, 0]).unwrap();
+        v.apply_image_preview(Ok(img.clone()));
+        let state = v.image.as_ref().unwrap();
+        assert_eq!(state.result, Some(Ok(img)));
+        assert_eq!(state.job_id, None);
+        assert_eq!(v.mode, ViewerMode::Image);
+    }
+
+    #[test]
+    fn a_failed_preview_falls_back_to_hex() {
+        let mut v = image_viewer();
+        v.apply_image_preview(Err(crate::media_preview::PreviewFailure::unavailable(
+            "ffmpeg not found on PATH",
+        )));
+        assert_eq!(v.mode, ViewerMode::Hex);
+        assert!(v.image_failure().is_some_and(|d| d.contains("ffmpeg")));
+    }
+
+    #[test]
+    fn a_failure_after_the_user_left_image_mode_does_not_change_the_mode() {
+        let mut v = image_viewer();
+        v.mode = ViewerMode::Text;
+        v.apply_image_preview(Err(crate::media_preview::PreviewFailure::rejected("bad")));
+        assert_eq!(v.mode, ViewerMode::Text);
     }
 }

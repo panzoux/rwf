@@ -2305,7 +2305,9 @@ impl App {
                             Transition::OpenSideBySideViewer { location, mode }
                         } else {
                             match mode {
-                                rwf_lib::model::ViewerMode::Hex => {
+                                // Interim (Task 7): Image opens as Hex until Task 9.
+                                rwf_lib::model::ViewerMode::Hex
+                                | rwf_lib::model::ViewerMode::Image => {
                                     Transition::OpenHexViewer { location }
                                 }
                                 rwf_lib::model::ViewerMode::Text => {
