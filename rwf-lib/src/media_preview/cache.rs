@@ -1,0 +1,185 @@
+//! On-disk preview cache (`plan/7.24.media_preview.md` §3.4).
+//!
+//! `<key>.img`  = MAGIC | version u8 | width u32 LE | height u32 LE | zlib(rgb)
+//! `<key>.miss` = UTF-8 failure detail of a `FileRejected` preview
+//! Writes go to a temp file and are renamed into place. A hit refreshes the file's
+//! mtime so the size sweep evicts least-recently-used entries first.
+
+use super::CanonicalImage;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const MAGIC: &[u8; 4] = b"RWFP";
+/// Bump when the stored format or the canonical size (`MAX_SIDE`) changes.
+const FORMAT_VERSION: u8 = 1;
+const HEADER_LEN: usize = 4 + 1 + 4 + 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheKey {
+    name: String,
+}
+
+impl CacheKey {
+    pub fn new(path: &Path, meta: &fs::Metadata) -> Self {
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Self::from_parts(&path.to_string_lossy(), mtime, meta.len())
+    }
+
+    pub fn from_parts(path: &str, mtime_nanos: u128, size: u64) -> Self {
+        let hash = fnv1a_128(path.as_bytes());
+        Self {
+            name: format!("{hash:032x}-{mtime_nanos:x}-{size:x}-v{FORMAT_VERSION}"),
+        }
+    }
+
+    fn image_path(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.img", self.name))
+    }
+
+    fn miss_path(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.miss", self.name))
+    }
+}
+
+/// FNV-1a, 128-bit. Not cryptographic; mtime and size in the key make collisions moot.
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    bytes
+        .iter()
+        .fold(OFFSET, |h, &b| (h ^ u128::from(b)).wrapping_mul(PRIME))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup {
+    Hit(CanonicalImage),
+    /// A cached `FileRejected` failure, with its detail.
+    Miss(String),
+    Absent,
+}
+
+pub fn read(dir: &Path, key: &CacheKey) -> Lookup {
+    let img_path = key.image_path(dir);
+    if let Ok(bytes) = fs::read(&img_path) {
+        if let Some(img) = decode(&bytes) {
+            let _ = filetime::set_file_mtime(&img_path, filetime::FileTime::now());
+            return Lookup::Hit(img);
+        }
+    }
+    match fs::read_to_string(key.miss_path(dir)) {
+        Ok(detail) => Lookup::Miss(detail),
+        Err(_) => Lookup::Absent,
+    }
+}
+
+pub fn write_image(dir: &Path, key: &CacheKey, img: &CanonicalImage) -> std::io::Result<()> {
+    write_atomic(dir, &key.image_path(dir), &encode(img)?)
+}
+
+pub fn write_miss(dir: &Path, key: &CacheKey, detail: &str) -> std::io::Result<()> {
+    write_atomic(dir, &key.miss_path(dir), detail.as_bytes())
+}
+
+fn encode(img: &CanonicalImage) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(HEADER_LEN + img.rgb.len() / 4);
+    out.extend_from_slice(MAGIC);
+    out.push(FORMAT_VERSION);
+    out.extend_from_slice(&img.width.to_le_bytes());
+    out.extend_from_slice(&img.height.to_le_bytes());
+    let mut z = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
+    z.write_all(&img.rgb)?;
+    z.finish()
+}
+
+fn decode(bytes: &[u8]) -> Option<CanonicalImage> {
+    let header = bytes.get(..HEADER_LEN)?;
+    if &header[..4] != MAGIC || header[4] != FORMAT_VERSION {
+        return None;
+    }
+    let width = u32::from_le_bytes(header[5..9].try_into().ok()?);
+    let height = u32::from_le_bytes(header[9..13].try_into().ok()?);
+    let mut rgb = Vec::new();
+    flate2::read::ZlibDecoder::new(&bytes[HEADER_LEN..])
+        .read_to_end(&mut rgb)
+        .ok()?;
+    CanonicalImage::new(width, height, rgb)
+}
+
+fn write_atomic(dir: &Path, final_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let tmp = final_path.with_extension(format!("tmp{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, final_path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img() -> CanonicalImage {
+        CanonicalImage::new(2, 2, (0u8..12).collect()).unwrap()
+    }
+
+    #[test]
+    fn key_changes_with_path_mtime_and_size() {
+        let a = CacheKey::from_parts("C:\\a.png", 1, 10);
+        assert_eq!(a, CacheKey::from_parts("C:\\a.png", 1, 10));
+        assert_ne!(a, CacheKey::from_parts("C:\\b.png", 1, 10));
+        assert_ne!(a, CacheKey::from_parts("C:\\a.png", 2, 10));
+        assert_ne!(a, CacheKey::from_parts("C:\\a.png", 1, 11));
+    }
+
+    #[test]
+    fn key_from_metadata_tracks_the_file_contents() {
+        let dir = crate::test_utils::temp_dir();
+        let p = dir.path().join("a.png");
+        fs::write(&p, b"abc").unwrap();
+        let k1 = CacheKey::new(&p, &fs::metadata(&p).unwrap());
+        assert_eq!(k1, CacheKey::new(&p, &fs::metadata(&p).unwrap()));
+        fs::write(&p, b"abcd").unwrap();
+        assert_ne!(k1, CacheKey::new(&p, &fs::metadata(&p).unwrap()));
+    }
+
+    #[test]
+    fn fnv1a_128_matches_the_reference_vector() {
+        // FNV-1a 128 of "a" (reference value from the FNV spec test suite).
+        assert_eq!(fnv1a_128(b"a"), 0xd228_cb69_6f1a_8caf_7891_2b70_4e4a_8964);
+    }
+
+    #[test]
+    fn image_round_trips_through_the_cache() {
+        let dir = crate::test_utils::temp_dir();
+        let cache = dir.path().join("thumbs");
+        let key = CacheKey::from_parts("x", 1, 1);
+        assert_eq!(read(&cache, &key), Lookup::Absent);
+        write_image(&cache, &key, &img()).unwrap();
+        assert_eq!(read(&cache, &key), Lookup::Hit(img()));
+    }
+
+    #[test]
+    fn miss_round_trips_and_a_corrupt_image_reads_as_absent() {
+        let dir = crate::test_utils::temp_dir();
+        let key = CacheKey::from_parts("x", 1, 1);
+        write_miss(dir.path(), &key, "bad file").unwrap();
+        assert_eq!(read(dir.path(), &key), Lookup::Miss("bad file".into()));
+
+        let key2 = CacheKey::from_parts("y", 1, 1);
+        fs::write(key2.image_path(dir.path()), b"RWFP\x01garbage").unwrap();
+        assert_eq!(read(dir.path(), &key2), Lookup::Absent);
+    }
+
+    #[test]
+    fn a_wrong_format_version_is_not_a_hit() {
+        let mut bytes = encode(&img()).unwrap();
+        bytes[4] = FORMAT_VERSION + 1;
+        assert!(decode(&bytes).is_none());
+    }
+}

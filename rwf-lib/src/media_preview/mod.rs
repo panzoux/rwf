@@ -9,6 +9,8 @@
 
 // Wired up by `load_preview` (ffmpeg task); `expect` turns into a warning once it is used.
 #[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
+mod cache;
+#[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
 mod ppm;
 
 use std::path::Path;
