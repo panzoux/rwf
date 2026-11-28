@@ -13,6 +13,8 @@ mod cache;
 #[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
 mod ppm;
 
+pub use cache::{sweep, SweepLimits, SweepReport};
+
 use std::path::Path;
 use std::sync::Arc;
 

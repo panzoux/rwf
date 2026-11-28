@@ -9,7 +9,7 @@ use super::CanonicalImage;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"RWFP";
 /// Bump when the stored format or the canonical size (`MAX_SIDE`) changes.
@@ -120,6 +120,77 @@ fn write_atomic(dir: &Path, final_path: &Path, bytes: &[u8]) -> std::io::Result<
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SweepLimits {
+    pub max_age: Duration,
+    pub max_total_bytes: u64,
+}
+
+impl Default for SweepLimits {
+    fn default() -> Self {
+        Self {
+            max_age: Duration::from_secs(30 * 86_400),
+            max_total_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    pub removed: usize,
+    pub kept_bytes: u64,
+}
+
+/// Delete entries older than `max_age`, then the least recently used until the total
+/// is at most `max_total_bytes`. A missing directory is an empty cache.
+pub fn sweep(dir: &Path, limits: SweepLimits, now: SystemTime) -> std::io::Result<SweepReport> {
+    let listing = match fs::read_dir(dir) {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SweepReport::default()),
+        Err(e) => return Err(e),
+    };
+    let mut entries: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for entry in listing {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_file() {
+            entries.push((
+                entry.path(),
+                meta.modified().unwrap_or(UNIX_EPOCH),
+                meta.len(),
+            ));
+        }
+    }
+
+    let mut removed = 0;
+    entries.retain(|(path, mtime, _)| {
+        let expired = now
+            .duration_since(*mtime)
+            .is_ok_and(|age| age > limits.max_age);
+        if expired && fs::remove_file(path).is_ok() {
+            removed += 1;
+            return false;
+        }
+        true
+    });
+
+    entries.sort_by_key(|(_, mtime, _)| *mtime); // oldest first
+    let mut total: u64 = entries.iter().map(|(_, _, len)| len).sum();
+    for (path, _, len) in &entries {
+        if total <= limits.max_total_bytes {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= len;
+            removed += 1;
+        }
+    }
+    Ok(SweepReport {
+        removed,
+        kept_bytes: total,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +252,58 @@ mod tests {
         let mut bytes = encode(&img()).unwrap();
         bytes[4] = FORMAT_VERSION + 1;
         assert!(decode(&bytes).is_none());
+    }
+
+    fn file_with_age(dir: &Path, name: &str, len: usize, age: Duration, now: SystemTime) {
+        let p = dir.join(name);
+        fs::write(&p, vec![0u8; len]).unwrap();
+        let t = now.checked_sub(age).unwrap();
+        filetime::set_file_mtime(&p, filetime::FileTime::from_system_time(t)).unwrap();
+    }
+
+    #[test]
+    fn sweep_removes_entries_older_than_max_age() {
+        let dir = crate::test_utils::temp_dir();
+        let now = SystemTime::now();
+        file_with_age(
+            dir.path(),
+            "old.img",
+            10,
+            Duration::from_secs(40 * 86_400),
+            now,
+        );
+        file_with_age(dir.path(), "new.img", 10, Duration::from_secs(60), now);
+        let r = sweep(dir.path(), SweepLimits::default(), now).unwrap();
+        assert_eq!(r.removed, 1);
+        assert!(!dir.path().join("old.img").exists());
+        assert!(dir.path().join("new.img").exists());
+    }
+
+    #[test]
+    fn sweep_evicts_least_recently_used_until_under_the_size_cap() {
+        let dir = crate::test_utils::temp_dir();
+        let now = SystemTime::now();
+        file_with_age(dir.path(), "a.img", 100, Duration::from_secs(300), now);
+        file_with_age(dir.path(), "b.img", 100, Duration::from_secs(200), now);
+        file_with_age(dir.path(), "c.img", 100, Duration::from_secs(100), now);
+        let limits = SweepLimits {
+            max_age: Duration::from_secs(86_400),
+            max_total_bytes: 150,
+        };
+        let r = sweep(dir.path(), limits, now).unwrap();
+        assert_eq!((r.removed, r.kept_bytes), (2, 100));
+        assert!(dir.path().join("c.img").exists(), "newest survives");
+    }
+
+    #[test]
+    fn sweep_of_a_missing_dir_is_a_no_op() {
+        let dir = crate::test_utils::temp_dir();
+        let r = sweep(
+            &dir.path().join("nope"),
+            SweepLimits::default(),
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(r, SweepReport::default());
     }
 }
