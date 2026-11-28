@@ -271,6 +271,12 @@ pub fn render_viewer(
                 ViewerMode::Hex =>
                     " b:Hex/Text  e:Encoding  Shift+↑/↓:×10  PgDn/PgUp  Ctrl+F/Space:PgDn  Ctrl+B:PgUp  /:Search(hex/addr/text)  Ctrl+U:ClearHL  Esc:Close",
             };
+            // A media file's `b` also cycles back to Image; say so in Text/Hex too.
+            let hint = if viewer.image.is_some() && !matches!(viewer.mode, ViewerMode::Image) {
+                hint.replacen("b:Hex/Text", "b:Image/Hex/Text", 1)
+            } else {
+                hint.to_string()
+            };
             frame.render_widget(
                 Paragraph::new(hint).style(Style::default().fg(Color::DarkGray).bg(bg)),
                 hint_area,
