@@ -7,10 +7,8 @@
 //! Leaf module: it must not depend on any other rwf-lib module (`model::viewer` depends
 //! on it; keep the module graph acyclic).
 
-// Wired up by `load_preview` (ffmpeg task); `expect` turns into a warning once it is used.
-#[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
 mod cache;
-#[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
+mod ffmpeg;
 mod ppm;
 
 pub use cache::{sweep, SweepLimits, SweepReport};
@@ -133,10 +131,147 @@ pub fn media_kind(path: &Path) -> Option<MediaKind> {
     }
 }
 
+/// Load the preview of `path`: from `cache_dir` when cached, else via `program`
+/// (normally [`FFMPEG_PROGRAM`]) and written back. `cache_dir = None` disables the
+/// cache (tests; a machine with no cache dir). Blocks — call from a job only.
+pub fn load_preview(
+    path: &Path,
+    cache_dir: Option<&Path>,
+    program: &std::ffi::OsStr,
+    is_cancelled: &dyn Fn() -> bool,
+) -> PreviewResult {
+    let Some(kind) = media_kind(path) else {
+        return Err(PreviewFailure::rejected("not an image or video file"));
+    };
+    let meta = std::fs::metadata(path)
+        .map_err(|e| PreviewFailure::rejected(format!("cannot read file: {e}")))?;
+    let key = cache::CacheKey::new(path, &meta);
+    if let Some(dir) = cache_dir {
+        match cache::read(dir, &key) {
+            cache::Lookup::Hit(img) => return Ok(img),
+            cache::Lookup::Miss(detail) => return Err(PreviewFailure::rejected(detail)),
+            cache::Lookup::Absent => {}
+        }
+    }
+    let result = ffmpeg::extract_frame(program, path, kind, is_cancelled);
+    if let Some(dir) = cache_dir {
+        let stored = match &result {
+            Ok(img) => cache::write_image(dir, &key, img),
+            Err(f) if f.kind == FailureKind::FileRejected => {
+                cache::write_miss(dir, &key, &f.detail)
+            }
+            Err(_) => Ok(()),
+        };
+        if let Err(e) = stored {
+            tracing::warn!("preview cache write failed: {e}");
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media_preview::cache::{self, CacheKey, Lookup};
+    use std::ffi::OsStr;
     use std::path::PathBuf;
+
+    const NO_FFMPEG: &str = "rwf-test-no-such-ffmpeg-7d1c";
+
+    #[test]
+    fn a_cache_hit_needs_no_ffmpeg() {
+        let dir = crate::test_utils::temp_dir();
+        let file = dir.path().join("pic.png");
+        std::fs::write(&file, b"not really a png").unwrap();
+        let cache_dir = dir.path().join("thumbs");
+        let key = CacheKey::new(&file, &std::fs::metadata(&file).unwrap());
+        let img = CanonicalImage::new(1, 1, vec![1, 2, 3]).unwrap();
+        cache::write_image(&cache_dir, &key, &img).unwrap();
+
+        let got = load_preview(&file, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        assert_eq!(got, Ok(img));
+    }
+
+    #[test]
+    fn an_unavailable_ffmpeg_is_not_cached() {
+        let dir = crate::test_utils::temp_dir();
+        let file = dir.path().join("pic.png");
+        std::fs::write(&file, b"x").unwrap();
+        let cache_dir = dir.path().join("thumbs");
+        let got = load_preview(&file, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        assert_eq!(got.unwrap_err().kind, FailureKind::Unavailable);
+        let key = CacheKey::new(&file, &std::fs::metadata(&file).unwrap());
+        assert_eq!(cache::read(&cache_dir, &key), Lookup::Absent);
+    }
+
+    #[test]
+    fn a_non_media_file_is_rejected_without_running_anything() {
+        let got = load_preview(Path::new("a.txt"), None, OsStr::new(NO_FFMPEG), &|| false);
+        assert_eq!(got.unwrap_err().kind, FailureKind::FileRejected);
+    }
+
+    // ── Real ffmpeg (run manually: `cargo test -p rwf-lib media_preview -- --ignored --test-threads=1`)
+
+    fn make_fixture(dir: &Path, name: &str, lavfi: &str, extra: &[&str]) -> std::path::PathBuf {
+        let out = dir.join(name);
+        let status = std::process::Command::new(FFMPEG_PROGRAM)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", lavfi])
+            .args(extra)
+            .arg(&out)
+            .status()
+            .expect("ffmpeg must be on PATH for --ignored tests");
+        assert!(status.success());
+        out
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg on PATH"]
+    fn real_ffmpeg_shrinks_a_video_and_keeps_a_small_image() {
+        let dir = crate::test_utils::temp_dir();
+        let video = make_fixture(
+            dir.path(),
+            "v.mp4",
+            "testsrc=size=1920x1080:duration=5",
+            &["-c:v", "libx264"],
+        );
+        let small = make_fixture(
+            dir.path(),
+            "s.png",
+            "testsrc=size=16x16",
+            &["-frames:v", "1"],
+        );
+        let short = make_fixture(
+            dir.path(),
+            "short.mp4",
+            "testsrc=size=320x240:duration=1",
+            &["-c:v", "libx264"],
+        );
+        let ff = OsStr::new(FFMPEG_PROGRAM);
+        let v = load_preview(&video, None, ff, &|| false).unwrap();
+        assert_eq!((v.width, v.height), (640, 360));
+        let s = load_preview(&small, None, ff, &|| false).unwrap();
+        assert_eq!((s.width, s.height), (16, 16));
+        // 1 s clip: the 3 s seek yields nothing, the 0 s retry must succeed.
+        let c = load_preview(&short, None, ff, &|| false).unwrap();
+        assert_eq!((c.width, c.height), (320, 240));
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg on PATH"]
+    fn real_ffmpeg_rejects_a_corrupt_file_and_caches_the_miss() {
+        let dir = crate::test_utils::temp_dir();
+        let bad = dir.path().join("bad.png");
+        std::fs::write(&bad, b"definitely not a png").unwrap();
+        let cache_dir = dir.path().join("thumbs");
+        let f = load_preview(&bad, Some(&cache_dir), OsStr::new(FFMPEG_PROGRAM), &|| {
+            false
+        })
+        .unwrap_err();
+        assert_eq!(f.kind, FailureKind::FileRejected);
+        // Second call is answered from the .miss without ffmpeg.
+        let again = load_preview(&bad, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        assert_eq!(again.unwrap_err().kind, FailureKind::FileRejected);
+    }
 
     #[test]
     fn media_kind_classifies_by_extension_case_insensitively() {
