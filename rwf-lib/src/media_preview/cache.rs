@@ -105,7 +105,11 @@ fn decode(bytes: &[u8]) -> Option<CanonicalImage> {
     let width = u32::from_le_bytes(header[5..9].try_into().ok()?);
     let height = u32::from_le_bytes(header[9..13].try_into().ok()?);
     let mut rgb = Vec::new();
+    // Bound decompression so a corrupt or hostile cache file cannot inflate
+    // past the largest image `CanonicalImage::new` would accept anyway.
+    let limit = u64::from(super::MAX_SIDE) * u64::from(super::MAX_SIDE) * 3 + 1;
     flate2::read::ZlibDecoder::new(&bytes[HEADER_LEN..])
+        .take(limit)
         .read_to_end(&mut rgb)
         .ok()?;
     CanonicalImage::new(width, height, rgb)
