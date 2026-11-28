@@ -311,10 +311,12 @@ pub enum JobKind {
         large_file_threshold: usize,
     },
     /// Decode an image / video frame for the viewer's Image mode (Phase 7.24).
-    /// `cache_dir = None` disables the disk cache (tests).
+    /// `cache_dir = None` disables the disk cache (tests). `hw_accel` is the
+    /// configured ffmpeg `-hwaccel` method for videos (`None` = CPU).
     LoadImagePreview {
         location: Location,
         cache_dir: Option<std::path::PathBuf>,
+        hw_accel: Option<String>,
     },
     /// Age / size sweep of the preview cache, once per session (Phase 7.24).
     SweepPreviewCache {

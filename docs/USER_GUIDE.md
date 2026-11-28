@@ -237,6 +237,19 @@ shows the bytes in Hex mode and the title says why. `b` cycles Image → Hex →
 Previews are cached in `%LOCALAPPDATA%\rwf\thumbs\` (Linux/macOS: `~/.cache/rwf/thumbs/`),
 trimmed to 30 days / 256 MB.
 
+Video thumbnails decode on the CPU by default. To try GPU decoding, set an ffmpeg
+`-hwaccel` method in `config.json` (`ffmpeg -hwaccels` lists the ones your build has):
+
+```json
+"ImagePreview": { "HwAccel": "auto" }
+```
+
+Typical values: `auto`, `cuda` (NVIDIA), `d3d11va` / `dxva2` (Windows, any vendor), `qsv`
+(Intel), `vaapi` (Linux). Empty means CPU. If a video fails with the setting, it is decoded
+again on the CPU, so a wrong value only costs time. For a single frame the GPU's start-up
+often outweighs the decode it saves (on an Intel HD 620, `d3d11va` was 3-5x slower than
+the CPU), so measure before keeping it on.
+
 ## Configuration
 
 Configuration files are stored in:

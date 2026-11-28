@@ -225,9 +225,15 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
             JobKind::LoadImagePreview {
                 location,
                 cache_dir,
+                hw_accel,
             } => {
-                self.execute_load_image_preview(location, cache_dir.clone(), &spec.cancel_token)
-                    .await
+                self.execute_load_image_preview(
+                    location,
+                    cache_dir.clone(),
+                    hw_accel.clone(),
+                    &spec.cancel_token,
+                )
+                .await
             }
             JobKind::SweepPreviewCache { cache_dir } => {
                 Self::execute_sweep_preview_cache(cache_dir.clone()).await
@@ -1771,6 +1777,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         &self,
         location: &Location,
         cache_dir: Option<std::path::PathBuf>,
+        hw_accel: Option<String>,
         cancel_token: &CancellationToken,
     ) -> OpResult {
         use crate::media_preview::{load_preview, PreviewFailure, FFMPEG_PROGRAM};
@@ -1788,6 +1795,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 &path,
                 cache_dir.as_deref(),
                 std::ffi::OsStr::new(FFMPEG_PROGRAM),
+                hw_accel.as_deref(),
                 &|| cancel.is_cancelled(),
             )
         })
@@ -3167,6 +3175,7 @@ mod tests {
             .execute(JobSpec::new(JobKind::LoadImagePreview {
                 location,
                 cache_dir: None,
+                hw_accel: None,
             }))
             .await;
 

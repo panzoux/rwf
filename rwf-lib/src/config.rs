@@ -91,6 +91,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub clipboard: ClipboardConfig,
 
+    /// Image / video preview in the viewer's Image mode (Phase 7.24).
+    #[serde(default)]
+    pub image_preview: ImagePreviewConfig,
+
     /// Background polling interval in milliseconds for detecting external filesystem changes.
     /// Used by Layer 2 of the pane update mechanism (Phase 7). 0 = disabled.
     #[serde(default = "default_polling_interval_ms")]
@@ -377,6 +381,25 @@ pub struct ClipboardConfig {
     pub backend: crate::clipboard::ClipboardBackend,
 }
 
+/// Image / video preview configuration (Phase 7.24).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ImagePreviewConfig {
+    /// ffmpeg `-hwaccel` method for video thumbnails: `""` (default) decodes on the
+    /// CPU; `"auto"`, `"cuda"`, `"d3d11va"`, `"dxva2"`, `"qsv"`, `"vaapi"`, ... ask for
+    /// GPU decoding. Off by default because for one frame the GPU's per-process setup
+    /// usually costs more than it saves (measured 2026-11-28, plan/7.24 section 4). A
+    /// run that fails with the setting is retried on the CPU.
+    pub hw_accel: String,
+}
+
+impl ImagePreviewConfig {
+    /// The `-hwaccel` value to pass, or `None` for CPU decoding.
+    pub fn hw_accel(&self) -> Option<&str> {
+        Some(self.hw_accel.trim()).filter(|s| !s.is_empty())
+    }
+}
+
 /// Archive configuration for compression operations
 ///
 /// The `alias`es accept the snake_case names this struct emitted before it grew a
@@ -566,6 +589,7 @@ impl Default for AppConfig {
             jump_nav: JumpNavConfig::default(),
             diagnostics: DiagnosticsConfig::default(),
             clipboard: ClipboardConfig::default(),
+            image_preview: ImagePreviewConfig::default(),
             polling_interval_ms: default_polling_interval_ms(),
             polling_disable_after_ms: default_polling_disable_after_ms(),
             viewer_large_file_threshold_mb: default_viewer_large_file_threshold_mb(),
@@ -1436,6 +1460,17 @@ pub enum ConfigError {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn image_preview_hw_accel_is_off_unless_set() {
+        assert_eq!(AppConfig::default().image_preview.hw_accel(), None);
+        let blank: AppConfig =
+            serde_json::from_str(r#"{"ImagePreview": {"HwAccel": "  "}}"#).unwrap();
+        assert_eq!(blank.image_preview.hw_accel(), None);
+        let cuda: AppConfig =
+            serde_json::from_str(r#"{"ImagePreview": {"HwAccel": " cuda "}}"#).unwrap();
+        assert_eq!(cuda.image_preview.hw_accel(), Some("cuda"));
+    }
 
     #[test]
     fn test_load_default_config_when_file_missing() {

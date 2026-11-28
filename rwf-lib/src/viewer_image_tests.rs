@@ -72,6 +72,27 @@ fn test_state_has_no_cache_dir_so_preview_jobs_never_touch_the_real_cache() {
 }
 
 #[test]
+fn the_configured_hw_accel_reaches_the_preview_job() {
+    let mut state = test_state();
+    let hw_of = |state: &mut crate::AppState| {
+        let r = update_state(
+            state,
+            Transition::ReloadViewer {
+                location: png(),
+                mode: ViewerMode::Image,
+            },
+        );
+        match &image_jobs(&r)[0].kind {
+            JobKind::LoadImagePreview { hw_accel, .. } => hw_accel.clone(),
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(hw_of(&mut state), None);
+    state.config.image_preview.hw_accel = "d3d11va".to_string();
+    assert_eq!(hw_of(&mut state).as_deref(), Some("d3d11va"));
+}
+
+#[test]
 fn the_cache_sweep_is_started_once_per_session() {
     let mut state = test_state();
     let dir = crate::test_utils::temp_dir();

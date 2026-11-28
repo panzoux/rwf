@@ -25,13 +25,34 @@ fn scale_filter() -> String {
     )
 }
 
-/// Extract the preview frame. Videos seek to 3 s and retry at 0 s when that yields
-/// nothing — ffmpeg exits 0 with **empty output** when the seek is past the end, and
-/// also when the keyframe-only seek finds no keyframe after 3 s.
+/// Extract the preview frame. With `hw_accel` set, a video is first decoded with
+/// `-hwaccel <hw_accel>`; if that yields no frame (unsupported method, driver error)
+/// it is decoded again on the CPU, so a bad setting costs time but never the preview.
 pub fn extract_frame(
     program: &OsStr,
     path: &Path,
     kind: MediaKind,
+    hw_accel: Option<&str>,
+    is_cancelled: &dyn Fn() -> bool,
+) -> PreviewResult {
+    if let (MediaKind::Video, Some(method)) = (kind, hw_accel) {
+        match extract_with(program, path, kind, Some(method), is_cancelled) {
+            Ok(img) => return Ok(img),
+            Err(f) if f.kind == FailureKind::Unavailable => return Err(f),
+            Err(f) => tracing::debug!("-hwaccel {method} failed ({}), retrying on CPU", f.detail),
+        }
+    }
+    extract_with(program, path, kind, None, is_cancelled)
+}
+
+/// Videos seek to 3 s and retry at 0 s when that yields nothing — ffmpeg exits 0 with
+/// **empty output** when the seek is past the end, and also when the keyframe-only
+/// seek finds no keyframe after 3 s.
+fn extract_with(
+    program: &OsStr,
+    path: &Path,
+    kind: MediaKind,
+    hw_accel: Option<&str>,
     is_cancelled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     let seeks: &[Option<&str>] = match kind {
@@ -40,7 +61,7 @@ pub fn extract_frame(
     };
     let mut last = PreviewFailure::rejected("ffmpeg produced no frame");
     for seek in seeks {
-        match run_once(program, path, kind, *seek, is_cancelled) {
+        match run_once(program, path, kind, hw_accel, *seek, is_cancelled) {
             Ok((stdout, _)) if stdout.is_empty() => continue,
             Ok((stdout, stderr)) => {
                 let img = ppm::parse_p6(&stdout).map_err(PreviewFailure::rejected)?;
@@ -101,6 +122,7 @@ fn run_once(
     program: &OsStr,
     path: &Path,
     kind: MediaKind,
+    hw_accel: Option<&str>,
     seek: Option<&str>,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<u8>, Vec<u8>), PreviewFailure> {
@@ -114,6 +136,10 @@ fn run_once(
         // 4K HEVC 1500 -> 240 ms; ffmpeg 8.1, 2026-11-28). Hardware decoding was measured
         // too and lost: d3d11va/dxva2 init costs more than one frame's decode.
         cmd.args(["-skip_frame", "nokey", "-noaccurate_seek"]);
+    }
+    if let Some(method) = hw_accel {
+        // One argument, no shell: the configured value cannot inject other options.
+        cmd.arg("-hwaccel").arg(method);
     }
     if let Some(s) = seek {
         cmd.args(["-ss", s]);
@@ -247,6 +273,7 @@ mod tests {
             OsStr::new("rwf-test-no-such-ffmpeg-7d1c"),
             Path::new("x.png"),
             MediaKind::Image,
+            None,
             &|| false,
         )
         .unwrap_err();

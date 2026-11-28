@@ -156,6 +156,7 @@ pub fn load_preview(
     path: &Path,
     cache_dir: Option<&Path>,
     program: &std::ffi::OsStr,
+    hw_accel: Option<&str>,
     is_cancelled: &dyn Fn() -> bool,
 ) -> PreviewResult {
     let Some(kind) = media_kind(path) else {
@@ -171,7 +172,7 @@ pub fn load_preview(
             cache::Lookup::Absent => {}
         }
     }
-    let result = ffmpeg::extract_frame(program, path, kind, is_cancelled);
+    let result = ffmpeg::extract_frame(program, path, kind, hw_accel, is_cancelled);
     if let Some(dir) = cache_dir {
         let stored = match &result {
             Ok(img) => cache::write_image(dir, &key, img),
@@ -206,7 +207,13 @@ mod tests {
         let img = CanonicalImage::new(1, 1, vec![1, 2, 3]).unwrap();
         cache::write_image(&cache_dir, &key, &img).unwrap();
 
-        let got = load_preview(&file, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        let got = load_preview(
+            &file,
+            Some(&cache_dir),
+            OsStr::new(NO_FFMPEG),
+            None,
+            &|| false,
+        );
         assert_eq!(got, Ok(img));
     }
 
@@ -216,7 +223,13 @@ mod tests {
         let file = dir.path().join("pic.png");
         std::fs::write(&file, b"x").unwrap();
         let cache_dir = dir.path().join("thumbs");
-        let got = load_preview(&file, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        let got = load_preview(
+            &file,
+            Some(&cache_dir),
+            OsStr::new(NO_FFMPEG),
+            None,
+            &|| false,
+        );
         assert_eq!(got.unwrap_err().kind, FailureKind::Unavailable);
         let key = CacheKey::new(&file, &std::fs::metadata(&file).unwrap());
         assert_eq!(cache::read(&cache_dir, &key), Lookup::Absent);
@@ -224,7 +237,13 @@ mod tests {
 
     #[test]
     fn a_non_media_file_is_rejected_without_running_anything() {
-        let got = load_preview(Path::new("a.txt"), None, OsStr::new(NO_FFMPEG), &|| false);
+        let got = load_preview(
+            Path::new("a.txt"),
+            None,
+            OsStr::new(NO_FFMPEG),
+            None,
+            &|| false,
+        );
         assert_eq!(got.unwrap_err().kind, FailureKind::FileRejected);
     }
 
@@ -265,15 +284,35 @@ mod tests {
             &["-c:v", "libx264"],
         );
         let ff = OsStr::new(FFMPEG_PROGRAM);
-        let v = load_preview(&video, None, ff, &|| false).unwrap();
+        let v = load_preview(&video, None, ff, None, &|| false).unwrap();
         assert_eq!((v.width, v.height), (640, 360));
         assert_eq!((v.source_width, v.source_height), (1920, 1080));
-        let s = load_preview(&small, None, ff, &|| false).unwrap();
+        let s = load_preview(&small, None, ff, None, &|| false).unwrap();
         assert_eq!((s.width, s.height), (16, 16));
         assert_eq!((s.source_width, s.source_height), (16, 16));
         // 1 s clip: the 3 s seek yields nothing, the 0 s retry must succeed.
-        let c = load_preview(&short, None, ff, &|| false).unwrap();
+        let c = load_preview(&short, None, ff, None, &|| false).unwrap();
         assert_eq!((c.width, c.height), (320, 240));
+    }
+
+    #[test]
+    #[ignore = "needs ffmpeg on PATH"]
+    fn real_ffmpeg_falls_back_to_the_cpu_when_the_hwaccel_fails() {
+        let dir = crate::test_utils::temp_dir();
+        let video = make_fixture(
+            dir.path(),
+            "v.mp4",
+            "testsrc=size=1280x720:duration=5",
+            &["-c:v", "libx264"],
+        );
+        let ff = OsStr::new(FFMPEG_PROGRAM);
+        // Not a method ffmpeg knows: the GPU run fails, the CPU retry must answer.
+        let bogus = load_preview(&video, None, ff, Some("rwf-no-such-hwaccel"), &|| false)
+            .expect("CPU fallback");
+        assert_eq!((bogus.source_width, bogus.source_height), (1280, 720));
+        // `auto` silently decodes on the CPU when no GPU path is usable.
+        let auto = load_preview(&video, None, ff, Some("auto"), &|| false).expect("auto");
+        assert_eq!((auto.width, auto.height), (640, 360));
     }
 
     #[test]
@@ -283,13 +322,19 @@ mod tests {
         let bad = dir.path().join("bad.png");
         std::fs::write(&bad, b"definitely not a png").unwrap();
         let cache_dir = dir.path().join("thumbs");
-        let f = load_preview(&bad, Some(&cache_dir), OsStr::new(FFMPEG_PROGRAM), &|| {
-            false
-        })
+        let f = load_preview(
+            &bad,
+            Some(&cache_dir),
+            OsStr::new(FFMPEG_PROGRAM),
+            None,
+            &|| false,
+        )
         .unwrap_err();
         assert_eq!(f.kind, FailureKind::FileRejected);
         // Second call is answered from the .miss without ffmpeg.
-        let again = load_preview(&bad, Some(&cache_dir), OsStr::new(NO_FFMPEG), &|| false);
+        let again = load_preview(&bad, Some(&cache_dir), OsStr::new(NO_FFMPEG), None, &|| {
+            false
+        });
         assert_eq!(again.unwrap_err().kind, FailureKind::FileRejected);
     }
 

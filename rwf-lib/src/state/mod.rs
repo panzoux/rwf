@@ -388,6 +388,7 @@ impl AppState {
             let preview = JobSpec::new(JobKind::LoadImagePreview {
                 location: location.clone(),
                 cache_dir: cache_dir.clone(),
+                hw_accel: self.config.image_preview.hw_accel().map(str::to_string),
             });
             viewer.image = Some(crate::model::ImagePreviewState {
                 job_id: Some(preview.id),

@@ -125,6 +125,9 @@
   "Clipboard": {
     "Backend": "Auto"
   },
+  "ImagePreview": {
+    "HwAccel": ""
+  },
   "PollingIntervalMs": 1000,
   "PollingDisableAfterMs": 30000,
   "ViewerLargeFileThresholdMb": 100,
