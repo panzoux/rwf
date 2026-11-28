@@ -187,15 +187,13 @@ fn render_ui_inner(frame: &mut Frame, state: &AppState, task_panel: &TaskPanel) 
                     is_viewer_active,
                 );
             }
-        } else if let Some(v) = &state.viewer {
-            viewer::render_viewer(
+        } else {
+            // Nothing under the cursor (empty directory): the viewer still holds the
+            // last file's content, which would read as a preview of nothing.
+            viewer::render_empty_preview(
                 frame,
                 viewer_area,
-                v,
                 &state.config.display.colors,
-                state.ui.mode,
-                &state.viewer_search_input,
-                &state.viewer_command_input,
                 is_viewer_active,
             );
         }
@@ -308,6 +306,21 @@ mod side_by_side_layout_tests {
             !out.contains("2 Dirs"),
             "hidden left pane's counts rendered beside the viewer"
         );
+    }
+
+    /// Diagnostic bundle `20261128-114235`: moving into an empty directory left the
+    /// previous file's preview (a picture, since 7.24) on screen. With no entry under
+    /// the cursor there is nothing to preview, so the viewer side must be blank.
+    #[test]
+    fn empty_directory_hides_the_previous_preview() {
+        let mut state = sbs_state(ActivePane::Left);
+        state.current_tab_mut().left_pane.entries.clear();
+        let out = draw(&state);
+        assert!(
+            !out.contains("Text Viewer"),
+            "stale viewer drawn beside an empty directory"
+        );
+        assert!(out.contains("Preview"), "empty preview frame missing");
     }
 
     /// The mirror case the reporter suspected but had not tested.

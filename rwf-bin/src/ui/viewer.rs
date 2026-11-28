@@ -829,6 +829,27 @@ fn highlight_spans(
 
 /// Rendered in the viewer area when the cursor is on a directory.
 /// `dir_counts`: `Some((file_count, folder_count))` when the directory is cached.
+/// SideBySide viewer side when the anchored pane has no entry under the cursor.
+pub fn render_empty_preview(
+    frame: &mut Frame,
+    area: Rect,
+    colors: &ColorScheme,
+    sbs_focused: bool,
+) {
+    let fg = parse_color(&colors.text_viewer_foreground_color);
+    let bg = parse_color(&colors.text_viewer_background_color);
+    let title = if sbs_focused {
+        " [Preview] "
+    } else {
+        " Preview "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .style(Style::default().fg(fg).bg(bg));
+    frame.render_widget(block, area);
+}
+
 pub fn render_dir_preview(
     frame: &mut Frame,
     area: Rect,
