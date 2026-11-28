@@ -7,6 +7,10 @@
 //! Leaf module: it must not depend on any other rwf-lib module (`model::viewer` depends
 //! on it; keep the module graph acyclic).
 
+// Wired up by `load_preview` (ffmpeg task); `expect` turns into a warning once it is used.
+#[cfg_attr(not(test), expect(dead_code, reason = "used once load_preview lands"))]
+mod ppm;
+
 use std::path::Path;
 use std::sync::Arc;
 
