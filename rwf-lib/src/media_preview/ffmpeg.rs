@@ -26,7 +26,8 @@ fn scale_filter() -> String {
 }
 
 /// Extract the preview frame. Videos seek to 3 s and retry at 0 s when that yields
-/// nothing — ffmpeg exits 0 with **empty output** when the seek is past the end.
+/// nothing — ffmpeg exits 0 with **empty output** when the seek is past the end, and
+/// also when the keyframe-only seek finds no keyframe after 3 s.
 pub fn extract_frame(
     program: &OsStr,
     path: &Path,
@@ -39,9 +40,15 @@ pub fn extract_frame(
     };
     let mut last = PreviewFailure::rejected("ffmpeg produced no frame");
     for seek in seeks {
-        match run_once(program, path, *seek, is_cancelled) {
-            Ok(stdout) if stdout.is_empty() => continue,
-            Ok(stdout) => return ppm::parse_p6(&stdout).map_err(PreviewFailure::rejected),
+        match run_once(program, path, kind, *seek, is_cancelled) {
+            Ok((stdout, _)) if stdout.is_empty() => continue,
+            Ok((stdout, stderr)) => {
+                let img = ppm::parse_p6(&stdout).map_err(PreviewFailure::rejected)?;
+                let (w, h) = source_size(&String::from_utf8_lossy(&stderr))
+                    .map(|(w, h)| oriented_like(w, h, img.width, img.height))
+                    .unwrap_or((0, 0));
+                return Ok(img.with_source_size(w, h));
+            }
             Err(f) if f.kind == FailureKind::Unavailable => return Err(f),
             Err(f) => last = f,
         }
@@ -49,14 +56,65 @@ pub fn extract_frame(
     Err(last)
 }
 
+/// The input stream's size from ffmpeg's `level+info` log: the first `Video:` line
+/// of the `Input #0` section, e.g. `Stream #0:0: Video: png, rgb24(pc), 1500x1000 [SAR 1:1]`.
+/// Fields are split on `", "` and only a field's first word is tried, so codec tags
+/// such as `(avc1 / 0x31637661)` are never mistaken for a size.
+fn source_size(stderr: &str) -> Option<(u32, u32)> {
+    let input = stderr.split("Output #0").next()?;
+    let line = input.lines().find(|l| l.contains(" Video: "))?;
+    line.split(", ").find_map(|field| {
+        let (w, h) = field.split_whitespace().next()?.split_once('x')?;
+        let parse = |s: &str| {
+            (!s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.parse::<u32>().ok())
+                .flatten()
+        };
+        Some((parse(w)?, parse(h)?))
+    })
+}
+
+/// ffmpeg auto-rotates by the display matrix, but logs the stored (unrotated) size.
+/// Swap it when the decoded frame's orientation says the picture was turned.
+fn oriented_like(src_w: u32, src_h: u32, frame_w: u32, frame_h: u32) -> (u32, u32) {
+    if (src_w > src_h) != (frame_w > frame_h) && frame_w != frame_h && src_w != src_h {
+        (src_h, src_w)
+    } else {
+        (src_w, src_h)
+    }
+}
+
+/// The first `[error]` / `[fatal]` line without its `[context] [level] ` prefix.
+fn error_reason(stderr: &str) -> Option<String> {
+    stderr.lines().find_map(|l| {
+        let at = l
+            .find("[error] ")
+            .map(|i| i + 8)
+            .or_else(|| l.find("[fatal] ").map(|i| i + 8))?;
+        let reason = l[at..].trim();
+        (!reason.is_empty()).then(|| reason.to_string())
+    })
+}
+
+/// One ffmpeg run: `Ok((stdout, stderr))` on exit 0.
 fn run_once(
     program: &OsStr,
     path: &Path,
+    kind: MediaKind,
     seek: Option<&str>,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, PreviewFailure> {
+) -> Result<(Vec<u8>, Vec<u8>), PreviewFailure> {
     let mut cmd = Command::new(program);
-    cmd.args(["-v", "error", "-nostdin"]);
+    // `level+info` tags every line with its level: `info` lines carry the source size,
+    // `error` lines the failure reason.
+    cmd.args(["-hide_banner", "-loglevel", "level+info", "-nostdin"]);
+    if kind == MediaKind::Video {
+        // Decode only the keyframe at or after the seek point instead of every frame
+        // from the previous keyframe up to 3 s: 2-6x faster (1080p H.264 430 -> 200 ms,
+        // 4K HEVC 1500 -> 240 ms; ffmpeg 8.1, 2026-11-28). Hardware decoding was measured
+        // too and lost: d3d11va/dxva2 init costs more than one frame's decode.
+        cmd.args(["-skip_frame", "nokey", "-noaccurate_seek"]);
+    }
     if let Some(s) = seek {
         cmd.args(["-ss", s]);
     }
@@ -118,14 +176,11 @@ fn run_once(
     let out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
     let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
     if !status.success() {
-        let first = String::from_utf8_lossy(&err)
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .map(|l| l.trim().to_string())
+        let reason = error_reason(&String::from_utf8_lossy(&err))
             .unwrap_or_else(|| format!("ffmpeg exited with {status}"));
-        return Err(PreviewFailure::rejected(first));
+        return Err(PreviewFailure::rejected(reason));
     }
-    Ok(out)
+    Ok((out, err))
 }
 
 fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Vec<u8>> {
@@ -139,6 +194,52 @@ fn drain<R: Read + Send + 'static>(mut pipe: R) -> std::thread::JoinHandle<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Lines as ffmpeg 8.1 prints them with `-hide_banner -loglevel level+info`.
+    const PNG_LOG: &str = "[info] Input #0, png_pipe, from 'big.png':
+        [info]   Duration: N/A, bitrate: N/A
+        [info]   Stream #0:0: Video: png, rgb24(pc, gbr/unknown/unknown), 1500x1000 [SAR 1:1 DAR 3:2], 25 fps, 25 tbr, 25 tbn
+        [info] Stream mapping:
+        [info] Output #0, image2pipe, to 'pipe:':
+        [info]   Stream #0:0: Video: ppm, rgb24(pc, gbr/unknown/unknown, progressive), 640x427 [SAR 1281:1280 DAR 3:2], q=2-31
+";
+    const MP4_LOG: &str = "[info] Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'v.mp4':
+        [info]   Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1920x1080 [SAR 1:1 DAR 16:9], 5377 kb/s, 30 fps
+        [info] Output #0, image2pipe, to 'pipe:':
+        [info]   Stream #0:0(und): Video: ppm, rgb24(pc, gbr/unknown/unknown, progressive), 640x360 [SAR 1:1 DAR 16:9]
+";
+    const BAD_LOG: &str =
+        "[png @ 000001772bae7a40] [error] Invalid PNG signature 0x6E6F74206120706E.
+        [in#0/image2 @ 000001772bae63c0] [warning] Could not find codec parameters
+        [vf#0:0 @ 000001772baeaec0] [error] Cannot determine format of input 0:0 after EOF
+        [info] Conversion failed!
+";
+
+    #[test]
+    fn source_size_reads_the_input_stream_not_the_output() {
+        assert_eq!(source_size(PNG_LOG), Some((1500, 1000)));
+        // The codec tag `0x31637661` must not be read as a size.
+        assert_eq!(source_size(MP4_LOG), Some((1920, 1080)));
+        assert_eq!(source_size(BAD_LOG), None);
+        assert_eq!(source_size(""), None);
+    }
+
+    #[test]
+    fn a_rotated_frame_swaps_the_logged_size() {
+        // Portrait phone video: stored 1920x1080, displayed 360x640.
+        assert_eq!(oriented_like(1920, 1080, 360, 640), (1080, 1920));
+        assert_eq!(oriented_like(1920, 1080, 640, 360), (1920, 1080));
+        assert_eq!(oriented_like(500, 500, 300, 400), (500, 500));
+    }
+
+    #[test]
+    fn error_reason_is_the_first_error_line_without_its_prefix() {
+        assert_eq!(
+            error_reason(BAD_LOG).as_deref(),
+            Some("Invalid PNG signature 0x6E6F74206120706E.")
+        );
+        assert_eq!(error_reason(PNG_LOG), None);
+    }
 
     #[test]
     fn a_missing_program_is_unavailable_not_rejected() {

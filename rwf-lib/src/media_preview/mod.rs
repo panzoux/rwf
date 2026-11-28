@@ -23,11 +23,14 @@ pub const MAX_SIDE: u32 = 640;
 pub const FFMPEG_PROGRAM: &str = "ffmpeg";
 
 /// A decoded frame at its canonical (cached) size: `rgb` is `width * height * 3` bytes,
-/// row-major, 8-bit RGB.
+/// row-major, 8-bit RGB. `source_width` × `source_height` is the file's own size, which
+/// the canonical frame may have been shrunk from; it is what the viewer title reports.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CanonicalImage {
     pub width: u32,
     pub height: u32,
+    pub source_width: u32,
+    pub source_height: u32,
     pub rgb: Arc<[u8]>,
 }
 
@@ -49,8 +52,21 @@ impl CanonicalImage {
         Some(Self {
             width,
             height,
+            source_width: width,
+            source_height: height,
             rgb: rgb.into(),
         })
+    }
+
+    /// Record the size of the file the frame came from. A zero side means "unknown"
+    /// and keeps the canonical size.
+    #[must_use]
+    pub fn with_source_size(mut self, width: u32, height: u32) -> Self {
+        if width > 0 && height > 0 {
+            self.source_width = width;
+            self.source_height = height;
+        }
+        self
     }
 
     /// Pixel at (`x`, `y`). Callers stay inside `width` × `height`.
@@ -72,6 +88,8 @@ impl std::fmt::Debug for CanonicalImage {
         f.debug_struct("CanonicalImage")
             .field("width", &self.width)
             .field("height", &self.height)
+            .field("source_width", &self.source_width)
+            .field("source_height", &self.source_height)
             .finish_non_exhaustive()
     }
 }
@@ -249,8 +267,10 @@ mod tests {
         let ff = OsStr::new(FFMPEG_PROGRAM);
         let v = load_preview(&video, None, ff, &|| false).unwrap();
         assert_eq!((v.width, v.height), (640, 360));
+        assert_eq!((v.source_width, v.source_height), (1920, 1080));
         let s = load_preview(&small, None, ff, &|| false).unwrap();
         assert_eq!((s.width, s.height), (16, 16));
+        assert_eq!((s.source_width, s.source_height), (16, 16));
         // 1 s clip: the 3 s seek yields nothing, the 0 s retry must succeed.
         let c = load_preview(&short, None, ff, &|| false).unwrap();
         assert_eq!((c.width, c.height), (320, 240));

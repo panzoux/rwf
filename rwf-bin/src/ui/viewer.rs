@@ -137,7 +137,7 @@ pub fn render_viewer(
         ViewerMode::Image => match viewer.image.as_ref().and_then(|s| s.result.as_ref()) {
             Some(Ok(img)) => format!(
                 " {} | {}×{}{} ",
-                mode_label, img.width, img.height, title_size
+                mode_label, img.source_width, img.source_height, title_size
             ),
             Some(Err(_)) => format!(" {}{} ", mode_label, image_note),
             None => format!(" {} | Loading… ", mode_label),
@@ -1019,6 +1019,27 @@ mod tests {
         );
         let top = top_row(&terminal, 20);
         assert!(top.contains("Image Viewer"), "{top}");
+    }
+
+    /// The title reports the file's own size, not the ≤640 px cached frame's.
+    #[test]
+    fn image_title_shows_the_original_size() {
+        let mut viewer = smoke_viewer();
+        viewer.mode = ViewerMode::Image;
+        let img = rwf_lib::media_preview::CanonicalImage::new(1, 2, vec![0; 6])
+            .unwrap()
+            .with_source_size(3000, 6000);
+        viewer.apply_image_preview(Ok(img));
+        let colors = ColorScheme::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
+            })
+            .expect("draw");
+        let top = top_row(&terminal, 100);
+        assert!(top.contains("3000×6000"), "{top}");
     }
 
     #[test]

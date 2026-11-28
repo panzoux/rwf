@@ -13,8 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"RWFP";
 /// Bump when the stored format or the canonical size (`MAX_SIDE`) changes.
-const FORMAT_VERSION: u8 = 1;
-const HEADER_LEN: usize = 4 + 1 + 4 + 4;
+// v2 (2026-11-28) added the source size; the version is part of the file name, so v1
+// files are simply never looked up again and age out through `sweep`.
+const FORMAT_VERSION: u8 = 2;
+const HEADER_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheKey {
@@ -92,6 +94,8 @@ fn encode(img: &CanonicalImage) -> std::io::Result<Vec<u8>> {
     out.push(FORMAT_VERSION);
     out.extend_from_slice(&img.width.to_le_bytes());
     out.extend_from_slice(&img.height.to_le_bytes());
+    out.extend_from_slice(&img.source_width.to_le_bytes());
+    out.extend_from_slice(&img.source_height.to_le_bytes());
     let mut z = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
     z.write_all(&img.rgb)?;
     z.finish()
@@ -104,6 +108,8 @@ fn decode(bytes: &[u8]) -> Option<CanonicalImage> {
     }
     let width = u32::from_le_bytes(header[5..9].try_into().ok()?);
     let height = u32::from_le_bytes(header[9..13].try_into().ok()?);
+    let source_width = u32::from_le_bytes(header[13..17].try_into().ok()?);
+    let source_height = u32::from_le_bytes(header[17..21].try_into().ok()?);
     let mut rgb = Vec::new();
     // Bound decompression so a corrupt or hostile cache file cannot inflate
     // past the largest image `CanonicalImage::new` would accept anyway.
@@ -113,6 +119,7 @@ fn decode(bytes: &[u8]) -> Option<CanonicalImage> {
         .read_to_end(&mut rgb)
         .ok()?;
     CanonicalImage::new(width, height, rgb)
+        .map(|img| img.with_source_size(source_width, source_height))
 }
 
 fn write_atomic(dir: &Path, final_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -237,6 +244,21 @@ mod tests {
         assert_eq!(read(&cache, &key), Lookup::Absent);
         write_image(&cache, &key, &img()).unwrap();
         assert_eq!(read(&cache, &key), Lookup::Hit(img()));
+    }
+
+    #[test]
+    fn the_source_size_survives_the_cache() {
+        let dir = crate::test_utils::temp_dir();
+        let key = CacheKey::from_parts("big", 1, 1);
+        let big = img().with_source_size(4000, 3000);
+        write_image(dir.path(), &key, &big).unwrap();
+        match read(dir.path(), &key) {
+            Lookup::Hit(got) => {
+                assert_eq!((got.width, got.height), (2, 2));
+                assert_eq!((got.source_width, got.source_height), (4000, 3000));
+            }
+            other => panic!("expected a hit, got {other:?}"),
+        }
     }
 
     #[test]
