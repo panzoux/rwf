@@ -2295,7 +2295,7 @@ impl App {
                 }
             } else {
                 // No viewer: open one. "v" uses preferred layout; "V" forces SideBySide.
-                // Binary files open in Hex mode by default; everything else in Text mode.
+                // Media files open in Image mode, other binaries in Hex, the rest in Text.
                 if let Some(entry) = self.state.active_pane().current_entry().cloned() {
                     if !entry.is_dir {
                         let location = entry.location.clone();
@@ -2305,10 +2305,11 @@ impl App {
                             Transition::OpenSideBySideViewer { location, mode }
                         } else {
                             match mode {
-                                // Interim (Task 7): Image opens as Hex until Task 9.
-                                rwf_lib::model::ViewerMode::Hex
-                                | rwf_lib::model::ViewerMode::Image => {
+                                rwf_lib::model::ViewerMode::Hex => {
                                     Transition::OpenHexViewer { location }
+                                }
+                                rwf_lib::model::ViewerMode::Image => {
+                                    Transition::OpenImageViewer { location }
                                 }
                                 rwf_lib::model::ViewerMode::Text => {
                                     Transition::OpenTextViewer { location }
@@ -2861,8 +2862,14 @@ impl App {
     }
 
     /// Choose the default viewer mode for a file based on its extension.
-    /// Binary/media files open in Hex mode; everything else opens in Text mode.
+    /// Image/video files open in Image mode (7.24), other binaries in Hex mode;
+    /// everything else opens in Text mode.
     fn default_viewer_mode(location: &rwf_lib::model::Location) -> rwf_lib::model::ViewerMode {
+        if rwf_lib::media_preview::media_kind(std::path::Path::new(&location.display_path()))
+            .is_some()
+        {
+            return rwf_lib::model::ViewerMode::Image;
+        }
         let ext = std::path::Path::new(&location.display_path())
             .extension()
             .and_then(|e| e.to_str())
@@ -3354,6 +3361,31 @@ mod sbs_refresh_sync_tests {
             link_target: None,
             link_kind: None,
         }
+    }
+
+    #[test]
+    fn media_files_default_to_image_mode_and_other_binaries_to_hex() {
+        let local = |p: &str| Location::Local(std::path::PathBuf::from(p));
+        assert_eq!(
+            App::default_viewer_mode(&local("/t/a.PNG")),
+            ViewerMode::Image
+        );
+        assert_eq!(
+            App::default_viewer_mode(&local("/t/a.mkv")),
+            ViewerMode::Image
+        );
+        assert_eq!(
+            App::default_viewer_mode(&local("/t/a.mp3")),
+            ViewerMode::Hex
+        );
+        assert_eq!(
+            App::default_viewer_mode(&local("/t/a.exe")),
+            ViewerMode::Hex
+        );
+        assert_eq!(
+            App::default_viewer_mode(&local("/t/a.rs")),
+            ViewerMode::Text
+        );
     }
 
     /// Phase 7.5 D16: when a refresh removes the file the SideBySide viewer previews,
