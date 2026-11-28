@@ -151,7 +151,7 @@
 | 7.21 | **メインスレッド上の同期 I/O 監査** | `[x]` | 描画パス・状態遷移から FS 呼び出しを排除し契約テストで固定 | [7.21.main_thread_io_audit.md](7.21.main_thread_io_audit.md) |
 | 7.22 | **起動時ジョブの可視化とエラーダイアログの情報設計** | `[x]` | 読み込みのスピナー表示・構造化エラー種別・読み込み失敗ダイアログ | [7.22.startup_job_visibility.md](7.22.startup_job_visibility.md) |
 | 7.23 | **メインスレッド非ブロッキング化とクリップボード経路の修正** | `[x]` | ジョブ投入口の一本化・セッション復元の FS 排除・ビジーループ解消 | [7.23.main_thread_nonblocking.md](7.23.main_thread_nonblocking.md) |
-| 7.24 | **画像プレビュー・動画サムネイル** | `[ ]` | 設計確定（2026-11-28）: ffmpeg→PPM を長辺 640px でディスクキャッシュし描画時に半ブロックへ縮小、クレート追加ゼロ。未実装 | [7.24.media_preview.md](7.24.media_preview.md) |
+| 7.24 | **画像プレビュー・動画サムネイル** | `[~]` | ffmpeg→PPM を長辺 640px でディスクキャッシュし描画時に半ブロックへ縮小（クレート追加ゼロ）。実装済み、実端末確認待ち | [7.24.media_preview.md](7.24.media_preview.md) |
 | 7.25 | **ペイン幅の変更（キー操作）** | `[~]` | `Ctrl+Left/Right` で境界を 2 列ずつ移動・`Ctrl+\|` で均等に戻す（タブ切替から付け替え）、SideBySide にも適用。実装済み、T8 実機確認待ち | [7.25.pane_width_resize.md](7.25.pane_width_resize.md) |
 | 7.26 | **設定の多層化（組み込み既定 + ユーザー上書き）** | `[x]` | 全設定ファイルで組み込み既定を常に読み、ユーザーファイルは上書き・追加・`Disabled` だけを書く | [7.26.layered_config.md](7.26.layered_config.md) |
 
