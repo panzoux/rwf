@@ -413,6 +413,8 @@ impl AppState {
                             }
                             crate::job::JobKind::Search { .. } => "Search",
                             crate::job::JobKind::LoadFileForViewer { .. } => "Load file for viewer",
+                            crate::job::JobKind::LoadImagePreview { .. } => "Load image preview",
+                            crate::job::JobKind::SweepPreviewCache { .. } => "Sweep preview cache",
                             crate::job::JobKind::ViewerSearch { .. } => "Viewer search",
                             crate::job::JobKind::PatternRename { .. } => "Pattern rename",
                             crate::job::JobKind::CompareFiles { .. } => "File comparison",
@@ -953,6 +955,8 @@ impl AppState {
                         crate::job::JobKind::ViewerSearch { .. } => {
                             // Results delivered via ViewerSearchComplete event; nothing to do.
                         }
+                        crate::job::JobKind::LoadImagePreview { .. }
+                        | crate::job::JobKind::SweepPreviewCache { .. } => {}
                         crate::job::JobKind::CompareFiles { .. } => {
                             if let crate::job::OpResult::Success(
                                 crate::job::SuccessData::ComparisonResult(diff),

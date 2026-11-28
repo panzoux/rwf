@@ -222,6 +222,16 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 )
                 .await
             }
+            JobKind::LoadImagePreview {
+                location,
+                cache_dir,
+            } => {
+                self.execute_load_image_preview(location, cache_dir.clone(), &spec.cancel_token)
+                    .await
+            }
+            JobKind::SweepPreviewCache { cache_dir } => {
+                Self::execute_sweep_preview_cache(cache_dir.clone()).await
+            }
             JobKind::ViewerSearch {
                 location,
                 migemo_pattern,
@@ -1757,6 +1767,64 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
     /// Using InMemory for all files means the UI thread (Tokio async worker) never
     /// touches OS file handles or mmap pages — eliminating page-fault stalls that
     /// occur when another process is concurrently writing to the file.
+    async fn execute_load_image_preview(
+        &self,
+        location: &Location,
+        cache_dir: Option<std::path::PathBuf>,
+        cancel_token: &CancellationToken,
+    ) -> OpResult {
+        use crate::media_preview::{load_preview, PreviewFailure, FFMPEG_PROGRAM};
+        let path = match location {
+            Location::Local(p) => p.clone(),
+            _ => {
+                return OpResult::Success(SuccessData::ImagePreview(Err(PreviewFailure::rejected(
+                    "preview is only available for local files",
+                ))))
+            }
+        };
+        let cancel = cancel_token.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            load_preview(
+                &path,
+                cache_dir.as_deref(),
+                std::ffi::OsStr::new(FFMPEG_PROGRAM),
+                &|| cancel.is_cancelled(),
+            )
+        })
+        .await
+        .unwrap_or_else(|e| {
+            Err(PreviewFailure::unavailable(format!(
+                "preview task failed: {e}"
+            )))
+        });
+        if cancel_token.is_cancelled() {
+            return OpResult::Cancelled;
+        }
+        OpResult::Success(SuccessData::ImagePreview(result))
+    }
+
+    async fn execute_sweep_preview_cache(cache_dir: std::path::PathBuf) -> OpResult {
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::media_preview::sweep(
+                &cache_dir,
+                crate::media_preview::SweepLimits::default(),
+                std::time::SystemTime::now(),
+            )
+        })
+        .await;
+        match outcome {
+            Ok(Ok(r)) => tracing::debug!(
+                removed = r.removed,
+                kept_bytes = r.kept_bytes,
+                "preview cache swept"
+            ),
+            Ok(Err(e)) => tracing::warn!("preview cache sweep failed: {e}"),
+            Err(e) => tracing::warn!("preview cache sweep task failed: {e}"),
+        }
+        // Housekeeping never surfaces as a failed job.
+        OpResult::Success(SuccessData::None)
+    }
+
     async fn execute_load_file_for_viewer(
         &self,
         job_id: JobId,
@@ -3081,6 +3149,33 @@ mod tests {
                 );
             }
             other => panic!("expected a mount table, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn load_image_preview_of_an_archive_entry_is_a_rejected_preview_not_a_failed_job() {
+        let backend = Arc::new(LocalFilesystemBackend::new());
+        let archive_handler = Arc::new(MockArchiveHandler);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let executor = JobExecutor::new(backend, archive_handler, event_tx);
+        let location = Location::Archive {
+            archive_path: Box::new(Location::Local(std::path::PathBuf::from("/t/a.zip"))),
+            inner_path: std::path::PathBuf::from("pic.png"),
+        };
+
+        executor
+            .execute(JobSpec::new(JobKind::LoadImagePreview {
+                location,
+                cache_dir: None,
+            }))
+            .await;
+
+        let _started = event_rx.recv().await;
+        match event_rx.recv().await {
+            Some(JobEvent::Completed(_, SuccessData::ImagePreview(Err(f)))) => {
+                assert_eq!(f.kind, crate::media_preview::FailureKind::FileRejected)
+            }
+            other => panic!("expected a rejected preview, got {other:?}"),
         }
     }
 

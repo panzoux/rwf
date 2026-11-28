@@ -310,6 +310,16 @@ pub enum JobKind {
         /// Files larger than this (in bytes) use Seekable mode instead of InMemory.
         large_file_threshold: usize,
     },
+    /// Decode an image / video frame for the viewer's Image mode (Phase 7.24).
+    /// `cache_dir = None` disables the disk cache (tests).
+    LoadImagePreview {
+        location: Location,
+        cache_dir: Option<std::path::PathBuf>,
+    },
+    /// Age / size sweep of the preview cache, once per session (Phase 7.24).
+    SweepPreviewCache {
+        cache_dir: std::path::PathBuf,
+    },
     /// Background search over the viewer's file (hex or text mode).
     ViewerSearch {
         location: Location,
@@ -455,6 +465,9 @@ pub enum SuccessData {
     CustomFunctionOutput(String),
     SearchResults(Vec<crate::model::FileEntry>),
     FileContents(Vec<u8>),
+    /// `LoadImagePreview` outcome. A preview failure is still a *successful job*: the
+    /// viewer shows the reason and falls back to Hex.
+    ImagePreview(crate::media_preview::PreviewResult),
     ComparisonResult(FileDiff),
     /// Jump candidates as `(path, is_dir)`.
     ///
