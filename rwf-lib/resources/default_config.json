@@ -64,6 +64,7 @@
     "UseRegex": false,
     "UseMigemo": false,
     "DictPath": null,
+    "MigemoLibrary": null,
     "SearchDebounceMs": 150,
     "PatternRenameDebounceMs": 150,
     "MaxResults": 1000

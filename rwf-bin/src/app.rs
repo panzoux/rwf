@@ -182,10 +182,10 @@ impl App {
         let arch = std::env::consts::ARCH;
         let log_path = state.log_manager.log_path().to_string_lossy().into_owned();
         let log_level = state.config.log_level.to_filter_string();
-        let migemo = if state.search.is_migemo_dict_loaded() {
-            "available"
-        } else {
-            "unavailable"
+        let migemo = match state.search.migemo_engine_label() {
+            Some(label) if label == "built-in" => "available (built-in)",
+            Some(_) => "available (C/Migemo)",
+            None => "unavailable",
         };
         vec![
             format!("RWF v{} build {} | {}/{}", version, git_hash, os, arch),
@@ -202,13 +202,13 @@ impl App {
         let log_path = state.log_manager.log_path().to_string_lossy().into_owned();
         let log_level = state.config.log_level.to_filter_string();
 
-        let migemo_line = if state.search.is_migemo_dict_loaded() {
-            state
-                .search
-                .migemo_dict_path()
-                .map_or("available".to_string(), |p| p.to_string())
-        } else {
-            "unavailable".to_string()
+        let migemo_line = match (
+            state.search.migemo_dict_path(),
+            state.search.migemo_engine_label(),
+        ) {
+            (Some(dict), Some(engine)) => format!("{dict} [{engine}]"),
+            (None, Some(engine)) => format!("available [{engine}]"),
+            _ => "unavailable".to_string(),
         };
 
         let mut lines = vec![

@@ -8,6 +8,7 @@ use rustmigemo::migemo::query::query as migemo_query;
 use rustmigemo::migemo::regex_generator::RegexOperator;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -177,17 +178,21 @@ fn parse_text_dict(data: &[u8]) -> Result<HashMap<String, Vec<String>>, String> 
     Ok(entries)
 }
 
-/// Paths searched for a migemo dictionary, in priority order:
+/// Paths searched for a migemo dictionary, in priority order (plan/8.10 §3):
 ///
 /// 1. the configured path, then `RWF_MIGEMO_DICT` (a file, or a directory
-///    holding the dictionary) — normal dictionary before compact;
+///    holding the dictionary — its `utf-8/` subdirectory first);
 /// 2. every known location for the normal dictionary (`migemo-dict`);
 /// 3. every known location for the compact dictionary (`migemo-compact-dict`),
-///    used only when no normal dictionary was found.
+///    which only the built-in engine reads, and only when no normal one loads.
+///
+/// Nothing is relative to the current directory: where rwf was started from
+/// must not change (or hijack) the dictionary.
 fn migemo_dict_candidates(
     config_path: Option<&str>,
     env_path: Option<&str>,
-    data_dir: Option<&Path>,
+    config_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
     home_dir: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
@@ -196,47 +201,162 @@ fn migemo_dict_candidates(
         let path = PathBuf::from(explicit);
         if path.is_dir() {
             for name in [NORMAL_DICT_NAME, COMPACT_DICT_NAME] {
-                candidates.push(path.join(name));
                 candidates.push(path.join("utf-8").join(name));
+                candidates.push(path.join(name));
             }
         } else {
             candidates.push(path);
         }
     }
 
-    let mut dirs: Vec<PathBuf> = vec![
-        PathBuf::from("dict"),
-        PathBuf::from("."),
-        PathBuf::from("dict/utf-8"),
-    ];
-    // Windows AppData (%APPDATA%\rwf\dict)
-    #[cfg(target_os = "windows")]
-    if let Some(data_dir) = data_dir {
-        let base = data_dir.join("rwf").join("dict");
-        dirs.push(base.clone());
-        dirs.push(base.join("utf-8"));
+    let mut bases: Vec<PathBuf> = Vec::new();
+    // The rwf settings folder: %APPDATA%\rwf\dict, ~/.config/rwf/dict, ...
+    if let Some(dir) = config_dir {
+        bases.push(dir.join("rwf").join("dict"));
     }
-    #[cfg(not(target_os = "windows"))]
-    let _ = data_dir;
+    if let Some(dir) = exe_dir {
+        bases.push(dir.join("dict"));
+    }
     if let Some(home) = home_dir {
-        dirs.push(home.join(".migemo"));
-        dirs.push(home.join(".migemo").join("utf-8"));
-        dirs.push(home.join(".config").join("migemo"));
-        dirs.push(home.join(".config").join("migemo").join("utf-8"));
+        bases.push(home.join(".migemo"));
+        bases.push(home.join(".config").join("migemo"));
     }
-    // Linux/macOS system paths
+    // Package locations: Debian/Ubuntu `cmigemo-common`, source installs, Homebrew.
+    #[cfg(not(windows))]
     for system in [
-        "/usr/share/migemo/utf-8",
-        "/usr/local/share/migemo/utf-8",
-        "/opt/homebrew/share/migemo/utf-8",
+        "/usr/share/cmigemo",
+        "/usr/share/migemo",
+        "/usr/local/share/cmigemo",
+        "/usr/local/share/migemo",
+        "/opt/homebrew/share/migemo",
     ] {
-        dirs.push(PathBuf::from(system));
+        bases.push(PathBuf::from(system));
     }
+    // C/Migemo's output is in the dictionary's encoding and only UTF-8 is usable,
+    // so a distribution's `utf-8/` subdirectory comes before its root.
+    let dirs: Vec<PathBuf> = bases
+        .iter()
+        .flat_map(|base| [base.join("utf-8"), base.clone()])
+        .collect();
 
     for name in [NORMAL_DICT_NAME, COMPACT_DICT_NAME] {
         candidates.extend(dirs.iter().map(|d| d.join(name)));
     }
     candidates
+}
+
+/// Paths tried for C/Migemo's shared library, in priority order (plan/8.10 §4).
+///
+/// A configured path (`Search.MigemoLibrary`, else `RWF_MIGEMO_LIBRARY`) is the
+/// only candidate. Otherwise: next to the executable, the rwf settings folder,
+/// then package locations. Never the current directory or `PATH`: the library
+/// is only ever loaded by absolute path.
+fn migemo_library_candidates(
+    config_path: Option<&str>,
+    env_path: Option<&str>,
+    config_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(explicit) = [config_path, env_path]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+    {
+        return vec![PathBuf::from(explicit)];
+    }
+    let name = rwf_cmigemo::LIBRARY_FILE_NAME;
+    let mut candidates = Vec::new();
+    if let Some(dir) = exe_dir {
+        candidates.push(dir.join(name));
+    }
+    if let Some(dir) = config_dir {
+        candidates.push(dir.join("rwf").join(name));
+    }
+    #[cfg(not(windows))]
+    for system in [
+        "/usr/lib/x86_64-linux-gnu/libmigemo.so.1", // Debian / Ubuntu `libmigemo1`
+        "/usr/lib/aarch64-linux-gnu/libmigemo.so.1",
+        "/usr/lib64/libmigemo.so.1",
+        "/usr/lib/libmigemo.so.1",
+        "/usr/local/lib/libmigemo.so.1", // source install
+        "/usr/local/lib/libmigemo.dylib",
+        "/opt/homebrew/lib/libmigemo.dylib", // Homebrew `cmigemo`
+    ] {
+        candidates.push(PathBuf::from(system));
+    }
+    candidates
+}
+
+/// Characters C/Migemo copies into its output without escaping (plan/8.10 §5):
+/// a query containing one is matched as plain text instead.
+const LIBRARY_UNSAFE_CHARS: &[char] = &[
+    '\\', '^', '$', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}',
+];
+
+type SharedLibraryMigemo = Arc<Mutex<rwf_cmigemo::Migemo>>;
+type LibraryMigemoCache =
+    HashMap<(PathBuf, PathBuf), (Option<(SystemTime, u64)>, SharedLibraryMigemo)>;
+
+/// C/Migemo objects already opened in this process, by (library, dictionary).
+///
+/// Every `AppState` (one per test, one per session) loads migemo, and opening
+/// the 5 MB dictionary takes about a quarter of a second.
+fn library_migemo_cache() -> &'static Mutex<LibraryMigemoCache> {
+    static CACHE: OnceLock<Mutex<LibraryMigemoCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Open C/Migemo (or reuse an open one) and check that it produces patterns
+/// Rust's `regex` accepts — which also rejects a non-UTF-8 dictionary.
+fn open_library_migemo(library: &Path, dict: &Path) -> Result<SharedLibraryMigemo, String> {
+    let key = (library.to_path_buf(), dict.to_path_buf());
+    let stamp = file_stamp(dict);
+    if let Ok(cache) = library_migemo_cache().lock() {
+        if let Some((cached_stamp, migemo)) = cache.get(&key) {
+            if *cached_stamp == stamp {
+                return Ok(migemo.clone());
+            }
+        }
+    }
+    let migemo = rwf_cmigemo::Migemo::open(library, dict).map_err(|e| e.to_string())?;
+    let probe = migemo.query("nihon").map_err(|e| e.to_string())?;
+    Regex::new(&probe).map_err(|e| format!("C/Migemo produced an unusable pattern: {e}"))?;
+    let shared = Arc::new(Mutex::new(migemo));
+    if let Ok(mut cache) = library_migemo_cache().lock() {
+        cache.insert(key, (stamp, shared.clone()));
+    }
+    Ok(shared)
+}
+
+/// Whether `path` holds a compact dictionary (which C/Migemo cannot read).
+fn file_is_compact_dict(path: &Path) -> bool {
+    let mut first = [0u8; 1];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut first))
+        .is_ok_and(|n| n == 1 && is_compact_dict(&first))
+}
+
+/// Which implementation turns romaji into a regex (plan/8.10 §2).
+enum MigemoEngine {
+    /// C/Migemo's shared library (`migemo.dll` / `libmigemo.so.1`).
+    Library(SharedLibraryMigemo),
+    /// The built-in `rustmigemo`.
+    Builtin(Box<CompactDictionary>),
+}
+
+impl std::fmt::Debug for MigemoEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Library(m) => f.debug_tuple("Library").field(m).finish(),
+            Self::Builtin(_) => f.write_str("Builtin"),
+        }
+    }
 }
 
 /// Search state
@@ -251,9 +371,13 @@ pub struct SearchModel {
     pub use_migemo: bool,
     pub include_pattern: Option<String>,
     pub exclude_pattern: Option<String>,
-    migemo_dict: Option<CompactDictionary>,
+    migemo_engine: Option<MigemoEngine>,
     migemo_cache: RefCell<HashMap<String, Regex>>,
     migemo_dict_path: Option<String>,
+    /// Where converted text dictionaries are cached. Only
+    /// [`Self::load_migemo_dict_auto`] sets it, so tests never write to the
+    /// user's cache folder.
+    migemo_disk_cache: Option<PathBuf>,
 }
 
 impl Default for SearchModel {
@@ -275,13 +399,14 @@ impl SearchModel {
             use_migemo: false,
             include_pattern: None,
             exclude_pattern: None,
-            migemo_dict: None,
+            migemo_engine: None,
             migemo_cache: RefCell::new(HashMap::new()),
             migemo_dict_path: None,
+            migemo_disk_cache: None,
         }
     }
 
-    /// Load migemo dictionary from file.
+    /// Load a migemo dictionary from file into the built-in engine.
     ///
     /// Accepts both the normal text dictionary (`migemo-dict`, UTF-8) and the
     /// rustmigemo compact dictionary (`migemo-compact-dict`); the format is
@@ -297,34 +422,100 @@ impl SearchModel {
         let compact = if is_compact_dict(&dict_data) {
             dict_data
         } else {
-            let disk_dir = dirs::cache_dir().map(|d| d.join("rwf").join("migemo"));
-            compact_from_text(dict_path, &dict_data, disk_dir.as_deref())?.to_vec()
+            compact_from_text(dict_path, &dict_data, self.migemo_disk_cache.as_deref())?.to_vec()
         };
 
-        self.migemo_dict = Some(CompactDictionary::new(&compact));
+        self.migemo_engine = Some(MigemoEngine::Builtin(Box::new(CompactDictionary::new(
+            &compact,
+        ))));
         self.migemo_dict_path = Some(dict_path.to_string_lossy().to_string());
         // Clear cache when dictionary changes
         self.migemo_cache.borrow_mut().clear();
         Ok(())
     }
 
-    /// Load migemo dictionary from common paths.
+    /// Set up migemo from the usual places: C/Migemo's library when one is found
+    /// and works with the dictionary, else the built-in engine (plan/8.10 §2).
     ///
-    /// The normal dictionary (`migemo-dict`) is preferred; the compact one
-    /// (`migemo-compact-dict`) is only used when no normal dictionary loads.
-    /// See [`migemo_dict_candidates`] for the exact order.
-    pub fn load_migemo_dict_auto(&mut self, config_path: Option<&str>) -> Result<(), String> {
-        let env_path = std::env::var("RWF_MIGEMO_DICT").ok();
-        let candidates = migemo_dict_candidates(
-            config_path,
-            env_path.as_deref(),
-            dirs::data_dir().as_deref(),
+    /// `dict_path` / `library_path` are `Search.DictPath` / `Search.MigemoLibrary`.
+    /// See [`migemo_dict_candidates`] and [`migemo_library_candidates`] for the order.
+    pub fn load_migemo_dict_auto(
+        &mut self,
+        dict_path: Option<&str>,
+        library_path: Option<&str>,
+    ) -> Result<(), String> {
+        self.migemo_disk_cache = dirs::cache_dir().map(|d| d.join("rwf").join("migemo"));
+        let config_dir = dirs::config_dir();
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let env_dict = std::env::var("RWF_MIGEMO_DICT").ok();
+        let env_library = std::env::var("RWF_MIGEMO_LIBRARY").ok();
+        let dicts = migemo_dict_candidates(
+            dict_path,
+            env_dict.as_deref(),
+            config_dir.as_deref(),
+            exe_dir.as_deref(),
             dirs::home_dir().as_deref(),
         );
-        self.load_first_migemo_dict(&candidates)
+        let libraries = migemo_library_candidates(
+            library_path,
+            env_library.as_deref(),
+            config_dir.as_deref(),
+            exe_dir.as_deref(),
+        );
+        self.load_first_migemo(&dicts, &libraries)
     }
 
-    /// Load the first candidate that exists and loads successfully.
+    /// C/Migemo from the first library that works with the first text dictionary,
+    /// else the built-in engine with the first dictionary that loads.
+    fn load_first_migemo(
+        &mut self,
+        dicts: &[PathBuf],
+        libraries: &[PathBuf],
+    ) -> Result<(), String> {
+        match self.load_library_migemo(dicts, libraries) {
+            Ok(()) => Ok(()),
+            Err(reason) => {
+                tracing::info!("Migemo: using the built-in engine ({reason})");
+                self.load_first_migemo_dict(dicts)
+            }
+        }
+    }
+
+    fn load_library_migemo(
+        &mut self,
+        dicts: &[PathBuf],
+        libraries: &[PathBuf],
+    ) -> Result<(), String> {
+        let found: Vec<&PathBuf> = libraries.iter().filter(|p| p.is_file()).collect();
+        if found.is_empty() {
+            return Err(format!("no C/Migemo library at {libraries:?}"));
+        }
+        let dict = dicts
+            .iter()
+            .find(|p| p.is_file() && !file_is_compact_dict(p))
+            .ok_or("C/Migemo needs a text dictionary (migemo-dict); none was found")?;
+        let mut last = String::new();
+        for library in found {
+            match open_library_migemo(library, dict) {
+                Ok(migemo) => {
+                    tracing::info!("Migemo: C/Migemo {library:?} with dictionary {dict:?}");
+                    self.migemo_engine = Some(MigemoEngine::Library(migemo));
+                    self.migemo_dict_path = Some(dict.to_string_lossy().to_string());
+                    self.migemo_cache.borrow_mut().clear();
+                    return Ok(());
+                }
+                Err(e) => {
+                    tracing::info!("Migemo: C/Migemo {library:?} is not usable: {e}");
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// Load the first candidate that exists and loads into the built-in engine.
     fn load_first_migemo_dict(&mut self, candidates: &[PathBuf]) -> Result<(), String> {
         for path in candidates {
             let exists = path.is_file();
@@ -349,14 +540,55 @@ impl SearchModel {
         Err("Migemo dictionary not found in any of the searched paths".to_string())
     }
 
-    /// Check if migemo library is available
-    pub fn is_migemo_available(&self) -> bool {
-        true // Mandatory dependency
-    }
-
     /// Check if migemo dictionary is loaded
     pub fn is_migemo_dict_loaded(&self) -> bool {
-        self.migemo_dict.is_some()
+        self.migemo_engine.is_some()
+    }
+
+    /// Which engine is in use, for the version line: `"C/Migemo <library>"` or
+    /// `"built-in"`; `None` when migemo is not loaded.
+    pub fn migemo_engine_label(&self) -> Option<String> {
+        Some(match self.migemo_engine.as_ref()? {
+            MigemoEngine::Library(m) => match m.lock() {
+                Ok(m) => format!("C/Migemo {}", m.library_path().display()),
+                Err(_) => "C/Migemo".to_string(),
+            },
+            MigemoEngine::Builtin(_) => "built-in".to_string(),
+        })
+    }
+
+    /// The migemo regex for `query` (with `(?i)` unless `case_sensitive`), or
+    /// `None` when no engine is loaded or the query is matched as plain text.
+    fn migemo_pattern(&self, query: &str, case_sensitive: bool) -> Option<String> {
+        let pattern = match self.migemo_engine.as_ref()? {
+            MigemoEngine::Builtin(dict) => {
+                migemo_query(query.to_string(), dict, &RegexOperator::Default)
+            }
+            MigemoEngine::Library(migemo) => {
+                if query.contains(LIBRARY_UNSAFE_CHARS) {
+                    return None;
+                }
+                let pattern = migemo
+                    .lock()
+                    .ok()?
+                    .query(query)
+                    .map_err(|e| debug!("C/Migemo query {:?} failed: {}", query, e))
+                    .ok()?;
+                if Regex::new(&pattern).is_err() {
+                    debug!(
+                        "C/Migemo pattern for {:?} does not compile: {}",
+                        query, pattern
+                    );
+                    return None;
+                }
+                pattern
+            }
+        };
+        Some(if case_sensitive {
+            pattern
+        } else {
+            format!("(?i){}", pattern)
+        })
     }
 
     /// Get current migemo dictionary path
@@ -370,13 +602,7 @@ impl SearchModel {
         if !self.use_migemo {
             return None;
         }
-        let dict = self.migemo_dict.as_ref()?;
-        let pattern = migemo_query(query.to_string(), dict, &RegexOperator::Default);
-        Some(if case_sensitive {
-            pattern
-        } else {
-            format!("(?i){}", pattern)
-        })
+        self.migemo_pattern(query, case_sensitive)
     }
 
     /// Start a new search with the given query
@@ -531,7 +757,7 @@ impl SearchModel {
             }
         }
 
-        if self.use_migemo && self.migemo_dict.is_some() {
+        if self.use_migemo && self.migemo_engine.is_some() {
             return self.matches_migemo(entry, pattern);
         }
 
@@ -552,16 +778,8 @@ impl SearchModel {
             return re.is_match(&entry.name);
         }
 
-        if let Some(ref dict) = self.migemo_dict {
-            let t0 = Instant::now();
-            let migemo_pattern = migemo_query(pattern.to_string(), dict, &RegexOperator::Default);
-            // Add case-insensitive flag if needed
-            let final_pattern = if self.case_sensitive {
-                migemo_pattern
-            } else {
-                format!("(?i){}", migemo_pattern)
-            };
-
+        let t0 = Instant::now();
+        if let Some(final_pattern) = self.migemo_pattern(pattern, self.case_sensitive) {
             if let Ok(re) = Regex::new(&final_pattern) {
                 let gen_elapsed = t0.elapsed();
                 if gen_elapsed.as_millis() > 50 {
@@ -649,19 +867,13 @@ impl SearchModel {
     }
 
     fn path_matches_token(&self, path: &str, token: &str) -> bool {
-        if self.use_migemo && self.migemo_dict.is_some() {
+        if self.use_migemo && self.migemo_engine.is_some() {
             let mut cache = self.migemo_cache.borrow_mut();
             let cache_key = format!("p:{}:{}", self.case_sensitive, token);
             if let Some(re) = cache.get(&cache_key) {
                 return re.is_match(path);
             }
-            if let Some(ref dict) = self.migemo_dict {
-                let migemo_pattern = migemo_query(token.to_string(), dict, &RegexOperator::Default);
-                let final_pattern = if self.case_sensitive {
-                    migemo_pattern
-                } else {
-                    format!("(?i){}", migemo_pattern)
-                };
+            if let Some(final_pattern) = self.migemo_pattern(token, self.case_sensitive) {
                 if let Ok(re) = Regex::new(&final_pattern) {
                     let result = re.is_match(path);
                     if cache.len() >= 100 {
@@ -790,9 +1002,16 @@ mod migemo_dict_tests {
 
     #[test]
     fn candidates_list_every_normal_path_before_any_compact_path() {
-        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let exe = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let candidates = migemo_dict_candidates(None, None, Some(data.path()), Some(home.path()));
+        let candidates = migemo_dict_candidates(
+            None,
+            None,
+            Some(config.path()),
+            Some(exe.path()),
+            Some(home.path()),
+        );
         let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().to_string();
         let first_compact = candidates
             .iter()
@@ -805,31 +1024,176 @@ mod migemo_dict_tests {
         assert!(candidates[first_compact..]
             .iter()
             .all(|p| name(p) == COMPACT_DICT_NAME));
-        #[cfg(target_os = "windows")]
-        assert!(candidates.contains(
-            &data
-                .path()
-                .join("rwf")
-                .join("dict")
-                .join("utf-8")
-                .join(NORMAL_DICT_NAME)
-        ));
     }
 
     #[test]
-    fn explicit_path_comes_first_and_directory_prefers_normal() {
+    fn candidates_start_with_the_settings_folder_utf8_on_every_platform() {
+        let config = tempfile::tempdir().unwrap();
+        let exe = tempfile::tempdir().unwrap();
+        let candidates =
+            migemo_dict_candidates(None, None, Some(config.path()), Some(exe.path()), None);
+        let dict = config.path().join("rwf").join("dict");
+        assert_eq!(candidates[0], dict.join("utf-8").join(NORMAL_DICT_NAME));
+        assert_eq!(candidates[1], dict.join(NORMAL_DICT_NAME));
+        assert_eq!(
+            candidates[2],
+            exe.path().join("dict").join("utf-8").join(NORMAL_DICT_NAME)
+        );
+    }
+
+    #[test]
+    fn candidates_never_depend_on_the_current_directory() {
+        let (config, exe, home) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let (config, exe, home) = (Some(config.path()), Some(exe.path()), Some(home.path()));
+        let candidates = migemo_dict_candidates(None, None, config, exe, home);
+        assert!(
+            candidates.iter().all(|p| p.is_absolute()),
+            "relative candidate in {candidates:?}"
+        );
+        let libraries = migemo_library_candidates(None, None, config, exe);
+        assert!(
+            libraries.iter().all(|p| p.is_absolute()),
+            "relative candidate in {libraries:?}"
+        );
+    }
+
+    #[test]
+    fn explicit_path_comes_first_and_directory_prefers_utf8_normal() {
         let dir = tempfile::tempdir().unwrap();
         let candidates =
-            migemo_dict_candidates(Some(dir.path().to_str().unwrap()), None, None, None);
-        assert_eq!(candidates[0], dir.path().join(NORMAL_DICT_NAME));
+            migemo_dict_candidates(Some(dir.path().to_str().unwrap()), None, None, None, None);
         assert_eq!(
-            candidates[1],
+            candidates[0],
             dir.path().join("utf-8").join(NORMAL_DICT_NAME)
         );
+        assert_eq!(candidates[1], dir.path().join(NORMAL_DICT_NAME));
 
         let file = dir.path().join("custom");
-        let candidates = migemo_dict_candidates(file.to_str(), None, None, None);
+        let candidates = migemo_dict_candidates(file.to_str(), None, None, None, None);
         assert_eq!(candidates[0], file);
+    }
+
+    #[test]
+    fn configured_library_is_the_only_library_candidate() {
+        let config = tempfile::tempdir().unwrap();
+        let only = migemo_library_candidates(
+            Some("X:/m/migemo.dll"),
+            Some("env.dll"),
+            Some(config.path()),
+            None,
+        );
+        assert_eq!(only, vec![PathBuf::from("X:/m/migemo.dll")]);
+        let env = migemo_library_candidates(Some("  "), Some("env.dll"), None, None);
+        assert_eq!(env, vec![PathBuf::from("env.dll")]);
+
+        let exe = tempfile::tempdir().unwrap();
+        let defaults = migemo_library_candidates(None, None, Some(config.path()), Some(exe.path()));
+        let name = rwf_cmigemo::LIBRARY_FILE_NAME;
+        assert_eq!(defaults[0], exe.path().join(name));
+        assert_eq!(defaults[1], config.path().join("rwf").join(name));
+    }
+
+    fn engine_label(search: &SearchModel) -> String {
+        search.migemo_engine_label().unwrap()
+    }
+
+    #[test]
+    fn no_library_falls_back_to_the_built_in_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal = write_normal(dir.path());
+        let mut search = SearchModel::new();
+        search
+            .load_first_migemo(
+                &[normal],
+                &[dir.path().join(rwf_cmigemo::LIBRARY_FILE_NAME)],
+            )
+            .unwrap();
+        assert_eq!(engine_label(&search), "built-in");
+    }
+
+    #[test]
+    fn unloadable_library_falls_back_to_the_built_in_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal = write_normal(dir.path());
+        let bogus = dir.path().join(rwf_cmigemo::LIBRARY_FILE_NAME);
+        fs::write(&bogus, b"not a shared library").unwrap();
+        let mut search = SearchModel::new();
+        search.load_first_migemo(&[normal], &[bogus]).unwrap();
+        assert_eq!(engine_label(&search), "built-in");
+        search.use_migemo = true;
+        assert!(search.get_migemo_regex("nihon", true).is_some());
+    }
+
+    #[test]
+    fn compact_only_falls_back_to_the_built_in_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let compact = write_compact(dir.path());
+        let bogus = dir.path().join(rwf_cmigemo::LIBRARY_FILE_NAME);
+        fs::write(&bogus, b"not a shared library").unwrap();
+        assert!(file_is_compact_dict(&compact));
+        let mut search = SearchModel::new();
+        search
+            .load_first_migemo(std::slice::from_ref(&compact), &[bogus])
+            .unwrap();
+        assert_eq!(engine_label(&search), "built-in");
+        assert_eq!(search.migemo_dict_path(), Some(&*compact.to_string_lossy()));
+    }
+
+    #[test]
+    fn loading_a_dictionary_directly_writes_no_disk_cache() {
+        // Only the start-up loader may write to the user's cache folder.
+        let dir = tempfile::tempdir().unwrap();
+        let normal = write_normal(dir.path());
+        let mut search = SearchModel::new();
+        search.load_migemo_dict(&normal).unwrap();
+        assert!(search.migemo_disk_cache.is_none());
+    }
+
+    /// A real C/Migemo, when one is available: `RWF_MIGEMO_LIBRARY` and
+    /// `RWF_MIGEMO_DICT`, else Debian's `cmigemo` package. Skipped without one,
+    /// unless `RWF_REQUIRE_MIGEMO=1` (Linux CI).
+    fn real_library() -> Option<(PathBuf, PathBuf)> {
+        let lib = std::env::var_os("RWF_MIGEMO_LIBRARY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/usr/lib/x86_64-linux-gnu/libmigemo.so.1"));
+        let dict = std::env::var_os("RWF_MIGEMO_DICT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/usr/share/cmigemo/utf-8/migemo-dict"));
+        if lib.is_file() && dict.is_file() {
+            return Some((lib, dict));
+        }
+        assert!(
+            std::env::var("RWF_REQUIRE_MIGEMO").as_deref() != Ok("1"),
+            "RWF_REQUIRE_MIGEMO=1 but no C/Migemo at {lib:?} / {dict:?}"
+        );
+        None
+    }
+
+    #[test]
+    fn real_library_is_preferred_and_guards_unescaped_queries() {
+        let Some((lib, dict)) = real_library() else {
+            return;
+        };
+        let mut search = SearchModel::new();
+        search.load_first_migemo(&[dict], &[lib]).unwrap();
+        assert!(engine_label(&search).starts_with("C/Migemo "));
+        search.use_migemo = true;
+
+        let pattern = search.get_migemo_regex("nihon", false).unwrap();
+        let re = Regex::new(&pattern).unwrap();
+        assert!(re.is_match("日本.txt") && re.is_match("NIHON"), "{pattern}");
+        assert!(!pattern.contains(r"\s*"), "{pattern}");
+        // C/Migemo leaves these unescaped (`c++` gives `++`): plain text instead.
+        for q in ["c++", "(a|b)", "[x]", "a*"] {
+            assert_eq!(search.get_migemo_regex(q, false), None, "{q}");
+        }
+        // `.` and `-` are escaped / literal and still go through C/Migemo.
+        assert!(search.get_migemo_regex("file.txt", false).is_some());
+        assert!(search.get_migemo_regex("ka-do", false).is_some());
     }
 
     #[test]
