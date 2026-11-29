@@ -1007,6 +1007,10 @@ pub struct SearchConfig {
     /// Path to a migemo dictionary file (or a directory holding one); tried before the default search paths
     #[serde(rename = "DictPath")]
     pub dict_path: Option<String>,
+    /// Path to C/Migemo's shared library (`migemo.dll` / `libmigemo.so.1`). Unset:
+    /// look next to rwf, in the settings folder and the usual package locations.
+    /// When it loads, it is used instead of the built-in engine (plan/8.10).
+    pub migemo_library: Option<String>,
     /// Search debounce interval in milliseconds
     #[serde(rename = "SearchDebounceMs", default = "default_search_debounce_ms")]
     pub search_debounce_ms: u64,
@@ -1034,6 +1038,7 @@ impl Default for SearchConfig {
             use_regex: false,
             use_migemo: false,
             dict_path: None,
+            migemo_library: None,
             search_debounce_ms: 150,
             pattern_rename_debounce_ms: 150,
             max_results: 1000,
