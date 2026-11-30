@@ -410,10 +410,12 @@ mod tests {
     fn open_with_system_announces_then_rewrites_one_row() {
         use crate::state::{update_state, Transition};
         let mut state = crate::test_utils::test_state();
+        // A native path: on Linux `\` is part of a file name, not a separator.
+        let path = std::path::Path::new("videos").join("clip.mp4");
         let start = update_state(
             &mut state,
             Transition::OpenWithSystem {
-                path: r"C:\videos\clip.mp4".to_string(),
+                path: path.to_string_lossy().into_owned(),
             },
         );
         assert_eq!(start.jobs_to_start.len(), 1);
