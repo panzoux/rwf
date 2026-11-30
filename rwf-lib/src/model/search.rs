@@ -288,8 +288,9 @@ fn migemo_library_candidates(
     candidates
 }
 
-/// Characters C/Migemo copies into its output without escaping (plan/8.10 §5):
-/// a query containing one is matched as plain text instead.
+/// Characters C/Migemo before 1.8.0 copies into its output without escaping
+/// (plan/8.10 §5): with such a library, a query containing one is matched as
+/// plain text instead. Libraries with `migemo_set_escape_chars` escape them.
 const LIBRARY_UNSAFE_CHARS: &[char] = &[
     '\\', '^', '$', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}',
 ];
@@ -514,7 +515,18 @@ impl SearchModel {
         for library in found {
             match open_library_migemo(library, dict) {
                 Ok(migemo) => {
-                    tracing::info!("Migemo: C/Migemo {library:?} with dictionary {dict:?}");
+                    let escapes = migemo
+                        .lock()
+                        .map(|m| m.escapes_metacharacters())
+                        .unwrap_or(false);
+                    tracing::info!(
+                        "Migemo: C/Migemo {library:?} with dictionary {dict:?} ({})",
+                        if escapes {
+                            "escapes regex metacharacters"
+                        } else {
+                            "no migemo_set_escape_chars: queries with regex metacharacters match as plain text"
+                        }
+                    );
                     self.migemo_engine = Some(MigemoEngine::Library(migemo));
                     self.migemo_dict_path = Some(dict.to_string_lossy().to_string());
                     self.migemo_cache.borrow_mut().clear();
@@ -573,12 +585,11 @@ impl SearchModel {
                 migemo_query(query.to_string(), dict, &RegexOperator::Default)
             }
             MigemoEngine::Library(migemo) => {
-                if query.contains(LIBRARY_UNSAFE_CHARS) {
+                let migemo = migemo.lock().ok()?;
+                if !migemo.escapes_metacharacters() && query.contains(LIBRARY_UNSAFE_CHARS) {
                     return None;
                 }
                 let pattern = migemo
-                    .lock()
-                    .ok()?
                     .query(query)
                     .map_err(|e| debug!("C/Migemo query {:?} failed: {}", query, e))
                     .ok()?;
@@ -1195,13 +1206,48 @@ mod migemo_dict_tests {
         let re = Regex::new(&pattern).unwrap();
         assert!(re.is_match("日本.txt") && re.is_match("NIHON"), "{pattern}");
         assert!(!pattern.contains(r"\s*"), "{pattern}");
-        // C/Migemo leaves these unescaped (`c++` gives `++`): plain text instead.
-        for q in ["c++", "(a|b)", "[x]", "a*"] {
-            assert_eq!(search.get_migemo_regex(q, false), None, "{q}");
+        let escapes = match &search.migemo_engine {
+            Some(MigemoEngine::Library(m)) => m.lock().unwrap().escapes_metacharacters(),
+            _ => unreachable!(),
+        };
+        for (q, hit, miss) in [
+            ("c++", "c++.txt", "cc.txt"),
+            ("(a|b)", "(a|b).log", "a.log"),
+            ("[x]", "[x].md", "x.md"),
+            ("a*", "a*.rs", "aaa.rs"),
+        ] {
+            let got = search.get_migemo_regex(q, false);
+            if escapes {
+                // 1.8.0+: metacharacters come back escaped, so they match literally.
+                let p = got.unwrap_or_else(|| panic!("{q}: no pattern"));
+                let re = Regex::new(&p).unwrap();
+                assert!(re.is_match(hit) && !re.is_match(miss), "{q} => {p}");
+            } else {
+                // Older C/Migemo leaves them bare (`c++` gives `++`): plain text.
+                assert_eq!(got, None, "{q}");
+            }
         }
         // `.` and `-` are escaped / literal and still go through C/Migemo.
         assert!(search.get_migemo_regex("file.txt", false).is_some());
         assert!(search.get_migemo_regex("ka-do", false).is_some());
+    }
+
+    /// C/Migemo 1.8.0+ writes `\c` for every `c` in ESCAPE_CHARS, both in plain
+    /// sequences and inside `[...]` classes; each form must compile in Rust's
+    /// regex and match `c` literally. Runs without any library.
+    #[test]
+    fn escape_chars_are_valid_escapes_in_rust_regex() {
+        for c in rwf_cmigemo::ESCAPE_CHARS.chars() {
+            let text = format!("x{c}y");
+            for pattern in [format!(r"x\{c}y"), format!(r"x[a\{c}]y")] {
+                let re = Regex::new(&pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+                assert!(re.is_match(&text), "{pattern} vs {text}");
+                assert!(!re.is_match("x\ny") && !re.is_match("xzy"), "{pattern}");
+            }
+        }
+        // `-` escaped inside a class is a literal, never a range.
+        let re = Regex::new(r"^[a\-c]$").unwrap();
+        assert!(re.is_match("-") && !re.is_match("b"));
     }
 
     #[test]
