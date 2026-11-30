@@ -353,8 +353,10 @@ when no `migemo-dict` exists.
 
 `F2` (`ShowVersionInfo`) shows which engine is in use; the start-up lines in the
 task panel and the log show the dictionary and library too, and the log lists
-every path checked. With C/Migemo, a query containing a regex character
-(`\ ^ $ | ? * + ( ) [ ] { }`) is matched as plain text.
+every path checked. C/Migemo 1.8.0 and later escapes regex characters, so a query
+such as `c++` still goes through migemo and matches literally. With an older
+library (no `migemo_set_escape_chars`), a query containing a regex character
+(`\ ^ $ | ? * + ( ) [ ] { }`) is matched as plain text instead.
 
 ### Key Bindings (`keybindings.json`)
 

@@ -49,6 +49,16 @@ type SetOperatorFn =
     unsafe extern "system" fn(object: *mut c_void, index: c_int, op: *const c_uchar) -> c_int;
 type GetOperatorFn = unsafe extern "system" fn(object: *mut c_void, index: c_int) -> *const c_uchar;
 type IsEnableFn = unsafe extern "system" fn(object: *mut c_void) -> c_int;
+type SetEscapeCharsFn = unsafe extern "system" fn(object: *mut c_void, chars: *const c_uchar);
+
+/// Characters C/Migemo is told to backslash-escape in its output, when the
+/// library has `migemo_set_escape_chars` (C/Migemo 1.8.0 and later).
+///
+/// Its default (`\.*+^$/`) leaves `?|()[]{}` bare, so a query such as `c++` or
+/// `(a|b)` produced an invalid or wrong pattern. Every character here may be
+/// escaped both inside and outside a class in Rust's `regex`; `-` is listed so a
+/// class C/Migemo builds never forms a range by accident.
+pub const ESCAPE_CHARS: &str = r"\.*+?^$|()[]{}-/";
 
 /// `MIGEMO_OPINDEX_*` from migemo.h, with the text Rust's `regex` crate needs.
 ///
@@ -73,6 +83,8 @@ struct Fns {
     set_operator: SetOperatorFn,
     get_operator: GetOperatorFn,
     is_enable: IsEnableFn,
+    /// Missing before C/Migemo 1.8.0.
+    set_escape_chars: Option<SetEscapeCharsFn>,
 }
 
 /// An open C/Migemo object with its dictionary loaded.
@@ -81,6 +93,7 @@ pub struct Migemo {
     fns: Fns,
     library_path: PathBuf,
     dictionary_path: PathBuf,
+    escapes_metacharacters: bool,
     // Dropped after `handle` is closed (see Drop), so the code stays mapped.
     _lib: libloading::Library,
 }
@@ -128,6 +141,7 @@ impl Migemo {
             set_operator: symbol(&lib, library, b"migemo_set_operator\0")?,
             get_operator: symbol(&lib, library, b"migemo_get_operator\0")?,
             is_enable: symbol(&lib, library, b"migemo_is_enable\0")?,
+            set_escape_chars: symbol(&lib, library, b"migemo_set_escape_chars\0").ok(),
         };
 
         // SAFETY: `dict_c` is a valid NUL-terminated string that outlives the call.
@@ -138,6 +152,7 @@ impl Migemo {
             fns,
             library_path: library.to_path_buf(),
             dictionary_path: dictionary.to_path_buf(),
+            escapes_metacharacters: fns.set_escape_chars.is_some(),
             _lib: lib,
         };
         // From here on, an early return drops `migemo`, which closes the handle.
@@ -164,6 +179,15 @@ impl Migemo {
                 });
             }
         }
+        if let Some(set_escape_chars) = fns.set_escape_chars {
+            let chars = CString::new(ESCAPE_CHARS).map_err(|_| Error::Unsupported {
+                path: library.to_path_buf(),
+                reason: "escape characters contain NUL".into(),
+            })?;
+            // SAFETY: live handle; `chars` is NUL-terminated ASCII that outlives
+            // the call, and C/Migemo copies it into a bitmap.
+            unsafe { set_escape_chars(handle.as_ptr(), chars.as_ptr().cast::<c_uchar>()) };
+        }
         Ok(migemo)
     }
 
@@ -184,6 +208,13 @@ impl Migemo {
         };
         String::from_utf8(bytes)
             .map_err(|_| Error::Query("the result is not UTF-8 (is the dictionary UTF-8?)".into()))
+    }
+
+    /// Whether the library escapes every character of [`ESCAPE_CHARS`] in its
+    /// output (it has `migemo_set_escape_chars`). Without it, a query holding
+    /// regex metacharacters can produce an invalid or wrong pattern.
+    pub fn escapes_metacharacters(&self) -> bool {
+        self.escapes_metacharacters
     }
 
     /// The library this object was loaded from.
