@@ -386,6 +386,18 @@ impl Default for SearchModel {
     }
 }
 
+/// Log every candidate path in search order, so the log shows exactly which
+/// files were looked for (plan/8.10 §3–4).
+fn log_migemo_candidates(kind: &str, paths: &[PathBuf]) {
+    if paths.is_empty() {
+        tracing::info!("Migemo: no {kind} candidates");
+    }
+    for path in paths {
+        let state = if path.is_file() { "found" } else { "not found" };
+        tracing::info!("Migemo: {kind} {path:?} — {state}");
+    }
+}
+
 impl SearchModel {
     /// Create a new empty search model
     pub fn new() -> Self {
@@ -474,6 +486,8 @@ impl SearchModel {
         dicts: &[PathBuf],
         libraries: &[PathBuf],
     ) -> Result<(), String> {
+        log_migemo_candidates("dictionary", dicts);
+        log_migemo_candidates("library", libraries);
         match self.load_library_migemo(dicts, libraries) {
             Ok(()) => Ok(()),
             Err(reason) => {
@@ -518,13 +532,7 @@ impl SearchModel {
     /// Load the first candidate that exists and loads into the built-in engine.
     fn load_first_migemo_dict(&mut self, candidates: &[PathBuf]) -> Result<(), String> {
         for path in candidates {
-            let exists = path.is_file();
-            tracing::info!(
-                "Migemo: checking {:?} — {}",
-                path,
-                if exists { "found" } else { "not found" }
-            );
-            if exists {
+            if path.is_file() {
                 match self.load_migemo_dict(path) {
                     Ok(_) => {
                         tracing::info!("Migemo dictionary loaded from {:?}", path);
