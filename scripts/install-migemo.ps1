@@ -16,6 +16,10 @@
         <Destination>\dict\utf-8\migemo-dict
         <Destination>\dict\utf-8\{roma2hira,hira2kata,han2zen,zen2han}.dat
 
+    Before downloading, each file is compared with the SHA-256 it has in the release,
+    and the plan (install / up to date / left alone / replace) is printed. So -WhatIf
+    shows exactly what would change, and when nothing would, nothing is downloaded.
+
     <Destination> defaults to %APPDATA%\rwf. A file that already exists with different
     contents is left alone unless -Force is given; with -Force it is renamed to
     <name>.bak-<timestamp> first. Nothing is run: the script only downloads and copies.
@@ -46,6 +50,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# .NET file APIs resolve relative paths against the process directory, not PowerShell's.
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 
 # One pinned release. To move to a newer one, change all four values together
 # (the hash is that of the .zip asset on the release page).
@@ -67,19 +73,62 @@ Write-Host '  license: cmigemo itself is MIT. migemo-dict is generated from the 
 Write-Host '           and is distributed under the GPL; rwf does not bundle it.'
 Write-Host "  target : $Destination"
 
-# archive-relative path -> destination-relative path
+# What gets installed: path inside the archive, path under -Destination, and the
+# SHA-256 of that file in the pinned release. The hashes let the script tell, before
+# downloading anything, which files are missing, current or different (so -WhatIf
+# can report it, and an up-to-date install downloads nothing).
 $root = "cmigemo-$Version-windows-msvc-amd64"
-$files = [ordered]@{
-    "$root/bin/migemo.dll"                       = 'migemo.dll'
-    "$root/share/cmigemo/utf-8/migemo-dict"      = 'dict\utf-8\migemo-dict'
-    "$root/share/cmigemo/utf-8/roma2hira.dat"    = 'dict\utf-8\roma2hira.dat'
-    "$root/share/cmigemo/utf-8/hira2kata.dat"    = 'dict\utf-8\hira2kata.dat'
-    "$root/share/cmigemo/utf-8/han2zen.dat"      = 'dict\utf-8\han2zen.dat'
-    "$root/share/cmigemo/utf-8/zen2han.dat"      = 'dict\utf-8\zen2han.dat'
+$files = @(
+    [pscustomobject]@{ Archive = "$root/bin/migemo.dll"; Dest = 'migemo.dll'
+                       Sha256 = '7cd4e7926cce73763344209250d712677dd6500fdb7f8bf2589a0f2e71988199' }
+    [pscustomobject]@{ Archive = "$root/share/cmigemo/utf-8/migemo-dict"; Dest = 'dict\utf-8\migemo-dict'
+                       Sha256 = '4b4ccbd4057643bfbc9fe8596da8cd422e513550b4b9520f9a9823d7abb7145d' }
+    [pscustomobject]@{ Archive = "$root/share/cmigemo/utf-8/roma2hira.dat"; Dest = 'dict\utf-8\roma2hira.dat'
+                       Sha256 = 'c4e9fde83ce80410d9623a1913944c1cd0119313008bc2d963dd46ee89fe775a' }
+    [pscustomobject]@{ Archive = "$root/share/cmigemo/utf-8/hira2kata.dat"; Dest = 'dict\utf-8\hira2kata.dat'
+                       Sha256 = '6bc2febb36fe15d5143447cc3fa116d4d1e358e7f6af8ba4bf1996b1afe10eb5' }
+    [pscustomobject]@{ Archive = "$root/share/cmigemo/utf-8/han2zen.dat"; Dest = 'dict\utf-8\han2zen.dat'
+                       Sha256 = '3b0c367a49327ec1f56dc201288162779202196c3f1fc98311d74a2d4d539ef3' }
+    [pscustomobject]@{ Archive = "$root/share/cmigemo/utf-8/zen2han.dat"; Dest = 'dict\utf-8\zen2han.dat'
+                       Sha256 = 'f0570006209c292da829cddc1f9a9f29c8d280d8445021a45b31076b5adf176b' }
+)
+
+# 'missing' | 'current' | 'differs' for what is at the destination now.
+function Get-Sha256Hex([string]$path) {
+    # Not Get-FileHash: under -WhatIf, Windows PowerShell 5.1's version logs "What if:" noise.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
 }
 
-if (-not $PSCmdlet.ShouldProcess($Destination, "download $AssetName and install $($files.Count) files")) {
-    foreach ($rel in $files.Values) { Write-Host "  would install $(Join-Path $Destination $rel)" }
+function Get-InstallState($file) {
+    $path = Join-Path $Destination $file.Dest
+    if (-not (Test-Path -LiteralPath $path)) { return 'missing' }
+    if ((Get-Sha256Hex $path) -eq $file.Sha256) { return 'current' }
+    return 'differs'
+}
+
+Write-Host ''
+$pending = 0
+foreach ($file in $files) {
+    $path = Join-Path $Destination $file.Dest
+    switch (Get-InstallState $file) {
+        'missing' { Write-Host "  install     $path"; $pending++ }
+        'current' { Write-Host "  up to date  $path" }
+        'differs' {
+            if ($Force) { Write-Host "  replace     $path (the old file is kept as .bak-*)"; $pending++ }
+            else { Write-Host "  left alone  $path (differs from the release; -Force replaces it)" }
+        }
+    }
+}
+Write-Host ''
+
+if ($pending -eq 0) {
+    Write-Host 'Nothing to do.'
+    return
+}
+if (-not $PSCmdlet.ShouldProcess($Destination, "download $AssetName and install $pending file(s)")) {
     return
 }
 
@@ -97,7 +146,7 @@ try {
         Invoke-WebRequest -Uri $AssetUrl -OutFile $zip -UseBasicParsing
     }
 
-    $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    $actual = Get-Sha256Hex $zip
     if ($actual -ne $AssetSha256) {
         throw "SHA-256 mismatch for $AssetName`n  expected $AssetSha256`n  actual   $actual`nNothing was installed."
     }
@@ -107,23 +156,19 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath $extract
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $installed = 0; $skipped = 0
-    foreach ($entry in $files.GetEnumerator()) {
-        $src = Join-Path $extract ($entry.Key -replace '/', '\')
-        if (-not (Test-Path -LiteralPath $src)) { throw "The archive does not contain $($entry.Key)." }
-        $dst = Join-Path $Destination $entry.Value
-        New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+    $installed = 0; $kept = 0
+    foreach ($file in $files) {
+        $state = Get-InstallState $file
+        if ($state -eq 'current' -or ($state -eq 'differs' -and -not $Force)) { $kept++; continue }
 
-        if (Test-Path -LiteralPath $dst) {
-            if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash) {
-                Write-Host "  up to date  $dst"
-                continue
-            }
-            if (-not $Force) {
-                Write-Warning "exists and differs, left alone (use -Force to replace): $dst"
-                $skipped++
-                continue
-            }
+        $src = Join-Path $extract ($file.Archive -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $src)) { throw "The archive does not contain $($file.Archive)." }
+        if ((Get-Sha256Hex $src) -ne $file.Sha256) {
+            throw "Unexpected contents for $($file.Archive) in the archive. Nothing more was installed."
+        }
+        $dst = Join-Path $Destination $file.Dest
+        New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+        if ($state -eq 'differs') {
             $backup = "$dst.bak-$stamp"
             Move-Item -LiteralPath $dst -Destination $backup
             Write-Host "  backed up   $backup"
@@ -134,7 +179,7 @@ try {
     }
 
     Write-Host ''
-    Write-Host "Done: $installed installed, $skipped left alone."
+    Write-Host "Done: $installed installed, $kept left as they were."
     if ($Destination -ne (Join-Path $env:APPDATA 'rwf')) {
         Write-Host 'rwf looks in %APPDATA%\rwf by default. For another folder set Search.MigemoLibrary / Search.DictPath in config.json'
         Write-Host '(or the RWF_MIGEMO_LIBRARY / RWF_MIGEMO_DICT environment variables).'
