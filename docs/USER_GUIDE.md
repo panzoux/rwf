@@ -359,6 +359,13 @@ Leap (`F3`) and incremental search match Japanese names from romaji input
 2. **Built-in** (`rustmigemo`) — used when no working C/Migemo library is found.
    Converts the text dictionary on first use (a few seconds, cached afterwards).
 
+**Getting C/Migemo (Windows)** — rwf does not ship the dictionary (it comes from
+the SKK dictionary and is GPL). Run `scripts\install-migemo.ps1` (add `-WhatIf` to
+preview): it downloads the official cmigemo release, checks its SHA-256, and puts
+`migemo.dll` and the UTF-8 dictionary into `%APPDATA%\rwf`, where rwf looks first.
+A file that already exists with different contents is left alone unless you add
+`-Force` (the old one is kept as `.bak-<date>`). On Linux use `apt install cmigemo`.
+
 **Library** — `Search.MigemoLibrary` in `config.json` (or the `RWF_MIGEMO_LIBRARY`
 environment variable) names it; otherwise rwf looks next to `rwf.exe`, in the
 settings folder (`%APPDATA%\rwf\migemo.dll`, `~/.config/rwf/libmigemo.so.1`), and
