@@ -1,5 +1,5 @@
 [workspace]
-members = ["rwf-bin", "rwf-lib", "rwf-winmenu", "rwf-cmigemo"]
+members = ["rwf-bin", "rwf-lib", "rwf-winmenu", "rwf-7zlib", "rwf-cmigemo"]
 resolver = "2"
 
 [workspace.lints.rust]
@@ -70,3 +70,8 @@ rustmigemo = { git = "https://github.com/oguna/rustmigemo" }
 # manifest are ignored with a warning. [profile.test] inherits from this.
 [profile.dev]
 debug = "line-tables-only"
+
+# Dependencies carry no debug info (PDBs were the largest slice of target/); our own
+# crates keep line tables for backtraces. Saves disk; build time is unchanged.
+[profile.dev.package."*"]
+debug = false

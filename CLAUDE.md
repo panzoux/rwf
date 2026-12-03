@@ -6,6 +6,7 @@ No side-effects in the UI thread; all I/O runs as `Job`s in the worker pool.
 
 - Workspace: `rwf-lib` (state machine, jobs, backends) + `rwf-bin` (bin `rwf`; rendering, terminal)
   + `rwf-winmenu` (native Windows Explorer context menu, bound to `_`; port of `panzoux/win_ctxmenu`)
+  + `rwf-7zlib` (7-Zip's `7z.dll` / `7z.so` loaded at run time for reading RAR, LZH, … — plan/8.11)
   + `rwf-cmigemo` (C/Migemo's `migemo.dll` / `libmigemo.so.1` loaded at run time; built-in `rustmigemo` is the fallback — plan/8.10).
 - Roadmap / phase status: `plan/ROADMAP.md` (Japanese) is the source of truth.
   What is being worked on *right now* lives on the Kanban board — see *Task management* below.
@@ -85,7 +86,7 @@ cargo test -p rwf-lib <filter> -- --test-threads=1 # filtered subset during deve
 1. **No `unwrap()` in non-test code.** `clippy::unwrap_used` is `deny` workspace-wide
    (tests are exempt via `clippy.toml`). The M6 ratchet finished: there are **zero**
    `#![allow(clippy::unwrap_used)]` escapes left in the tree — do not add one.
-2. **`unsafe_code` is `deny`** (`rwf-lib/src/volume_info.rs`, `rwf-winmenu/src/imp.rs` and the `rwf-cmigemo` crate are the only scoped allows; every
+2. **`unsafe_code` is `deny`** (`rwf-lib/src/volume_info.rs`, `rwf-winmenu/src/imp.rs` and the `rwf-7zlib` / `rwf-cmigemo` crates are the only scoped allows; every
    unsafe block needs a `// SAFETY:` comment).
 3. **Tests use shared fixtures** from `rwf-lib/src/test_utils.rs`
    (`test_state()`, `FileEntryBuilder`, `AppStateBuilder`, `state_with_temp_dirs()`, …).
