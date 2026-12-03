@@ -189,8 +189,10 @@ impl AppState {
         );
 
         let mut search = SearchModel::new();
-        let dict_path = config.search.dict_path.as_deref();
-        match search.load_migemo_dict_auto(dict_path) {
+        match search.load_migemo_dict_auto(
+            config.search.dict_path.as_deref(),
+            config.search.migemo_library.as_deref(),
+        ) {
             Ok(_) => {
                 search.use_migemo = true;
                 tracing::info!("Migemo dictionary loaded successfully; migemo search enabled");
@@ -1326,6 +1328,7 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             // Remember settings that require restart to take effect
             let old_workers = state.config.worker_pool_size;
             let old_migemo = state.config.search.dict_path.clone();
+            let old_migemo_library = state.config.search.migemo_library.clone();
 
             // Reload config.json. A file that fails to load keeps the running config.
             let (new_config, config_result) =
@@ -1405,6 +1408,9 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             }
             if state.config.search.dict_path != old_migemo {
                 restart_items.push("Migemo dictionary path");
+            }
+            if state.config.search.migemo_library != old_migemo_library {
+                restart_items.push("Migemo library path");
             }
             if !restart_items.is_empty() {
                 messages.push(format!(

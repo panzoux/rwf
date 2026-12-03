@@ -411,17 +411,12 @@ mod tests {
     fn open_with_system_announces_then_rewrites_one_row() {
         use crate::state::{update_state, Transition};
         let mut state = crate::test_utils::test_state();
+        // A native path: on Linux `\` is part of a file name, not a separator.
+        let path = std::path::Path::new("videos").join("clip.mp4");
         let start = update_state(
             &mut state,
             Transition::OpenWithSystem {
-                // A native path: on Linux a backslash is not a separator, so the
-                // Windows form would show whole instead of as `clip.mp4`.
-                path: if cfg!(windows) {
-                    r"C:\videos\clip.mp4"
-                } else {
-                    "/videos/clip.mp4"
-                }
-                .to_string(),
+                path: path.to_string_lossy().into_owned(),
             },
         );
         assert_eq!(start.jobs_to_start.len(), 1);

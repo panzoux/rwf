@@ -88,14 +88,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # 7zip: Debian's 7z.so, so the 7-Zip tests run on Linux too (plan/8.11). Its RAR
       # decoder is missing by design; RAR goes through unrar-ng there.
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev 7zip
+      # cmigemo: Ubuntu's C/Migemo (libmigemo.so.1 + the UTF-8 dictionary), so the
+      # C/Migemo engine is tested for real on Linux (plan/8.10).
+      - run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev 7zip cmigemo
       - run: cargo test -p rwf -- --test-threads=1
       - run: cargo test -p rwf-lib -- --test-threads=1
         env:
           RWF_REQUIRE_7ZIP: "1"
+          RWF_REQUIRE_MIGEMO: "1"
       - run: cargo test -p rwf-7zlib -- --test-threads=1
         env:
           RWF_REQUIRE_7ZIP: "1"
+      - run: cargo test -p rwf-cmigemo -- --test-threads=1
+        env:
+          RWF_REQUIRE_MIGEMO: "1"
 
   # Architecture lint: module cycles, wide directories, long files. Existing
   # debt is frozen in .deslop-please.allow; anything new fails. Runs on Windows

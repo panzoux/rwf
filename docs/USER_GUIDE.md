@@ -348,6 +348,45 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
 }
 ```
 
+### Migemo (romaji → Japanese file names)
+
+Leap (`F3`) and incremental search match Japanese names from romaji input
+(`nihon` finds `日本.txt`). Two engines are available; rwf picks one at start-up:
+
+1. **C/Migemo** (`migemo.dll` on Windows, `libmigemo.so.1` on Linux,
+   `libmigemo.dylib` on macOS) — preferred. Starts instantly: it reads the text
+   dictionary as is. The 64-bit rwf needs the 64-bit DLL.
+2. **Built-in** (`rustmigemo`) — used when no working C/Migemo library is found.
+   Converts the text dictionary on first use (a few seconds, cached afterwards).
+
+**Library** — `Search.MigemoLibrary` in `config.json` (or the `RWF_MIGEMO_LIBRARY`
+environment variable) names it; otherwise rwf looks next to `rwf.exe`, in the
+settings folder (`%APPDATA%\rwf\migemo.dll`, `~/.config/rwf/libmigemo.so.1`), and
+in the usual package locations (Debian/Ubuntu: `apt install cmigemo`). The current
+directory and `PATH` are never searched.
+
+**Dictionary** — the first `migemo-dict` found, in this order (each folder's
+`utf-8/` subdirectory is tried before the folder itself):
+
+1. `Search.DictPath` (a file or a folder), then `RWF_MIGEMO_DICT`
+2. the settings folder: `%APPDATA%\rwf\dict`, `~/.config/rwf/dict`
+3. `dict` next to the executable
+4. `~/.migemo`, `~/.config/migemo`
+5. `/usr/share/cmigemo`, `/usr/share/migemo`, `/usr/local/share/cmigemo`,
+   `/usr/local/share/migemo`, `/opt/homebrew/share/migemo`
+
+C/Migemo also reads `roma2hira.dat`, `hira2kata.dat`, `han2zen.dat` and
+`zen2han.dat` from the dictionary's folder. Only a UTF-8 dictionary works (the
+`cp932` one does not). A `migemo-compact-dict` is used by the built-in engine only,
+when no `migemo-dict` exists.
+
+`F2` (`ShowVersionInfo`) shows which engine is in use; the start-up lines in the
+task panel and the log show the dictionary and library too, and the log lists
+every path checked. C/Migemo 1.8.0 and later escapes regex characters, so a query
+such as `c++` still goes through migemo and matches literally. With an older
+library (no `migemo_set_escape_chars`), a query containing a regex character
+(`\ ^ $ | ? * + ( ) [ ] { }`) is matched as plain text instead.
+
 ### Key Bindings (`keybindings.json`)
 
 ```json

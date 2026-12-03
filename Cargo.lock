@@ -1627,6 +1627,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rwf-cmigemo"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "tempfile",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "rwf-lib"
 version = "0.1.1"
 dependencies = [
@@ -1646,6 +1655,7 @@ dependencies = [
  "regex",
  "rustmigemo",
  "rwf-7zlib",
+ "rwf-cmigemo",
  "rwf-winmenu",
  "serde",
  "serde_json",
