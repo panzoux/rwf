@@ -84,9 +84,9 @@
 |---|------|------|-------------|
 | 5.1 | **7z サポート** | `[x]` | `sevenz-rust`（純Rust）`SevenZArchiveHandler` + `MultiFormatArchiveHandler` |
 | 5.2 | **TAR/TGZ サポート** | `[x]` | `tar` + `flate2`。`TarArchiveHandler`（.tar/.tgz/.tar.gz） |
-| 5.3 | **RAR サポート** | `[ ]` | 8.11 で実装中（Windows は 7z.dll、Linux / macOS は `unrar-ng`）（[計画](8.11.sevenzip_external.md)） |
+| 5.3 | **RAR サポート** | `[x]` | 8.11 で実装（Windows は 7z.dll、Linux / macOS は `unrar-ng`）（[計画](8.11.sevenzip_external.md)） |
 | 5.4 | **ISO サポート** | `[x]` | `iso9660` クレートでブラウズ・展開（read-only） |
-| 5.5 | **LZH サポート** | `[ ]` | 8.11 で実装中（7-Zip がある環境のみ）（[計画](8.11.sevenzip_external.md)） |
+| 5.5 | **LZH サポート** | `[x]` | 8.11 で実装（7-Zip がある環境のみ）（[計画](8.11.sevenzip_external.md)） |
 | 5.6 | **libarchive 統合（RAR・LZH 他）** | `[-]` | 不採用（8.11 の 7-Zip ライブラリに統合）。[不採用](#不採用declined) 節 |
 
 ---
