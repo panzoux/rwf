@@ -180,7 +180,7 @@
 | **ユーザー定義マジックバイト表** | Phase 7.3 の内蔵シグネチャテーブルでカバーしきれない形式向けに外部 JSON で拡張可能にする | Phase 8.7 |
 | **libmagic 統合（オプション）** | `magic`クレート経由の完全なマジックバイト判定。libmagic がある環境でのみ有効化（5.6 と同じ任意依存パターン） | Phase 8.8 |
 | **ファイル一覧ペインへの常時タイプ表示** | 7.3 は File Information でのオンデマンド表示のみ。常時表示は都度 I/O コストのため別途検討 | Phase 8.9 |
-| **migemo: C/Migemo ライブラリ優先 + 内蔵 fallback**（実装中） | `migemo.dll` / `libmigemo.so.1` を実行時に読み込み、初回の辞書変換を不要に。無ければ内蔵 `rustmigemo`。辞書探索から cwd 相対を削除（旧前提「Linux でビルド失敗」は CI で否定）（[計画](8.10.migemo_library.md)） | Phase 8.10 |
+| **migemo: C/Migemo ライブラリ優先 + 内蔵 fallback**（実装済み、辞書は `scripts/install-migemo.ps1` で取得） | `migemo.dll` / `libmigemo.so.1` を実行時に読み込み、初回の辞書変換を不要に。無ければ内蔵 `rustmigemo`。辞書探索から cwd 相対を削除（旧前提「Linux でビルド失敗」は CI で否定）。辞書は GPL のため同梱せず本家 release から取得（[計画](8.10.migemo_library.md)） | Phase 8.10 |
 | **7-Zip 外部モジュール対応（アーカイブ形式拡張）** | 7z.dll/7z.so を実行時に読み込み、ある環境では全形式で 7-Zip を優先（RAR/LZH/ARJ/CAB 等に拡張）。無ければ内蔵へフォールバック。Linux / macOS の RAR は `unrar-ng` で補う（5.3・5.5・5.6 を統合）（[計画](8.11.sevenzip_external.md)） | Phase 8.11 |
 | **`#![warn(missing_docs)]` 導入** | M7 で見送り（`model/dialog/` 約262項目・`rwf-bin/src/ui/` 約65項目が未着手） | Phase 8+ |
 
