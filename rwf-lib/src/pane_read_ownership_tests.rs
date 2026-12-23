@@ -93,6 +93,16 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_directory_forgets_the_name_the_cursor_was_to_land_on() {
+        let mut state = test_state();
+        state.current_tab_mut().left_pane.pending_cursor_name = Some("new".to_string());
+
+        go(&mut state, ActivePane::Left, "/data/slow");
+
+        assert_eq!(left(&state).pending_cursor_name, None);
+    }
+
+    #[test]
     fn re_entering_a_directory_waits_for_the_read_already_running() {
         let (mut state, read) = reading_slow();
         go(&mut state, ActivePane::Left, "/data");

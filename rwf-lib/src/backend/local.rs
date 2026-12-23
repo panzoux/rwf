@@ -1176,6 +1176,29 @@ mod tests {
         assert!(waited.is_err(), "still waiting after a day");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn links_are_not_followed_again_after_one_timeout() {
+        let backend = LocalFilesystemBackend::new();
+        let cancel = CancellationToken::new();
+        let mut follow = true;
+
+        let first = backend
+            .follow_link(
+                &mut follow,
+                &cancel,
+                std::future::pending::<std::io::Result<()>>(),
+            )
+            .await;
+        assert!(matches!(first, Ok(None)), "shown like a broken link");
+        assert!(!follow);
+
+        // Even one that would answer: the listing no longer asks.
+        let second = backend
+            .follow_link(&mut follow, &cancel, std::future::ready(Ok(())))
+            .await;
+        assert!(matches!(second, Ok(None)));
+    }
+
     #[tokio::test]
     async fn a_directory_that_answers_lists_under_a_time_limit() {
         let temp_dir = TempDir::new().unwrap();

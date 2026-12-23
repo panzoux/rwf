@@ -465,6 +465,8 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 // Use regular backend for other locations
                 match self.backend.read_directory(location, cancel_token).await {
                     Ok(entries) => OpResult::Success(SuccessData::DirectoryRead(entries)),
+                    // The user stopped it: not a failure to explain or recover from.
+                    Err(_) if cancel_token.is_cancelled() => OpResult::Cancelled,
                     Err(e) => OpResult::Failed(format!("{e:#}")),
                 }
             }

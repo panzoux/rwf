@@ -178,6 +178,8 @@ impl AppState {
             // Keep the cursor/scroll_offset set above: CompleteJob clamps them via
             // update_scroll() once entries arrive, without losing the position.
             pane_model.entries.clear();
+            // A name to land on was for the directory being left.
+            pane_model.pending_cursor_name = None;
             self.begin_pane_read(tab_id, side, location.clone())
         }
     }
