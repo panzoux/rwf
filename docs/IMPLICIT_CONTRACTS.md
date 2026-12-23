@@ -304,7 +304,10 @@ adds to, or disables it (Phase 7.26). A new list-type config file loads through
 `rwf_lib::config_layers` and is wired into `load_list_configs`, the one function both
 startup (`AppState::new`) and reload (`Transition::ReloadConfig`) call. A new `config.json`
 field is layered by contract 7's serde defaults; its only extra step is regenerating
-`rwf-lib/resources/default_config.json` (see contract 7). A default
+`rwf-lib/resources/default_config.json` (see contract 7). Colours are the exception:
+`load_colors` lays colors.json over the ones in config.json, called next to
+`load_app_config` in `main` and in `Transition::ReloadConfig`; the exported config.json
+leaves them out. A default
 keybinding that names a custom function needs that function in
 `default_custom_functions.json`, and a built-in function that opens a menu file needs that
 file in `help_content::BUILT_IN_MENUS`.

@@ -187,7 +187,22 @@ fn every_app_config_field_can_be_omitted() {
     );
 }
 
-/// `rwf-lib/resources/default_config.json` is the serialized `AppConfig::default()`.
+/// What `--export-config-files` writes as config.json: the defaults without the colours,
+/// which it writes to colors.json. config.json still accepts them under `Display`.
+fn exported_config_json() -> Value {
+    let mut json = default_config_json();
+    let colors = ok(
+        serde_json::to_value(rwf_lib::config::ColorScheme::default()),
+        "ColorScheme::default() is not serializable",
+    );
+    if let (Some(display), Some(colors)) = (json["Display"].as_object_mut(), colors.as_object()) {
+        display.retain(|key, _| !colors.contains_key(key));
+    }
+    json
+}
+
+/// `rwf-lib/resources/default_config.json` is the serialized `AppConfig::default()`,
+/// less the colours ([`exported_config_json`]).
 /// It exists so the defaults can be read as a file next to the other `default_*.json`
 /// and so `--export-config-files` ships it verbatim, but the code stays the source of
 /// truth: a changed default must regenerate the file, or this fails.
@@ -200,7 +215,7 @@ fn default_config_json_matches_app_config_default() {
         .join("../rwf-lib/resources/default_config.json");
     if std::env::var_os("RWF_REGENERATE_DEFAULT_CONFIG").is_some() {
         let mut text = ok(
-            serde_json::to_string_pretty(&AppConfig::default()),
+            serde_json::to_string_pretty(&exported_config_json()),
             "AppConfig::default() is not serializable",
         );
         text.push('\n');
@@ -220,7 +235,7 @@ fn default_config_json_matches_app_config_default() {
         "default_config.json is not valid JSON",
     );
     assert!(
-        shipped == default_config_json(),
+        shipped == exported_config_json(),
         "rwf-lib/resources/default_config.json is out of date with AppConfig::default(). \
          Regenerate it: RWF_REGENERATE_DEFAULT_CONFIG=1 cargo test -p rwf --test config_contracts"
     );

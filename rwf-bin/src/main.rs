@@ -95,8 +95,14 @@ async fn run() -> Result<()> {
     // Load configuration from file or use defaults
     let config_manager = rwf_lib::config::ConfigManager::new();
     let (config, config_result) = rwf_lib::config_layers::load_app_config(&config_manager);
-    let config = config.unwrap_or_default();
+    let mut config = config.unwrap_or_default();
     info!("Configuration: {:?}", config_result.status);
+    let colors_result = rwf_lib::config_layers::load_colors(
+        config_manager.colors_path(),
+        rwf_lib::config_layers::ConfigLayering::current(&config),
+        &mut config.display.colors,
+    );
+    info!("Colors: {:?}", colors_result.status);
 
     let mut state = AppState::new_with_session(config);
     info!("Application state initialized with session restoration");
@@ -131,10 +137,11 @@ async fn run() -> Result<()> {
     state.config.key_bindings = key_bindings.clone();
     info!("Key bindings ready");
 
-    // Prepend config.json and keybindings.json results so the order is:
-    // config, keybindings, extension_associations, custom_functions, context_menu
-    state.config_load_results.insert(0, kb_result);
-    state.config_load_results.insert(0, config_result);
+    // Prepend these results so the order is:
+    // config, colors, keybindings, extension_associations, custom_functions, context_menu
+    state
+        .config_load_results
+        .splice(0..0, [config_result, colors_result, kb_result]);
 
     // Create and run application
     let mut app = App::with_state_and_keybindings(state, args.cwd, key_bindings);
@@ -195,6 +202,16 @@ fn write_if_absent(dir: &std::path::Path, name: &str, content: &str) -> Result<(
     Ok(())
 }
 
+/// The colours `dir/config.json` sets, over the defaults, as a colors.json.
+fn exported_colors(dir: &std::path::Path) -> Result<String> {
+    let manager = rwf_lib::config::ConfigManager::with_paths(
+        dir.join("config.json"),
+        dir.join("keybindings.json"),
+    );
+    let colors = manager.load_config().unwrap_or_default().display.colors;
+    Ok(serde_json::to_string_pretty(&colors)? + "\n")
+}
+
 fn export_default_configs(dir: &std::path::Path) -> Result<()> {
     write_if_absent(dir, "keybindings.json", rwf_lib::DEFAULT_KEYBINDINGS)?;
     write_if_absent(
@@ -215,7 +232,28 @@ fn export_default_configs(dir: &std::path::Path) -> Result<()> {
         "action_descriptions.en.json",
         include_str!("../../rwf-lib/resources/action_descriptions.en.json"),
     )?;
+    // Before config.json: an existing one may still hold the user's own colours, which
+    // a colors.json full of defaults would override.
+    write_if_absent(dir, "colors.json", &exported_colors(dir)?)?;
     write_if_absent(dir, "config.json", rwf_lib::DEFAULT_CONFIG)?;
     println!("{LAYERING_NOTE}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exporting_beside_a_customised_config_keeps_its_colours() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = r#"{"Display": {"DirectoryColor": "Magenta"}}"#;
+        std::fs::write(dir.path().join("config.json"), config).expect("write");
+
+        let colors = exported_colors(dir.path()).expect("export");
+
+        let colors: rwf_lib::config::ColorScheme = serde_json::from_str(&colors).expect("parse");
+        assert_eq!(colors.directory_color, "Magenta");
+        assert_eq!(colors.pane_border_color, "Red");
+    }
 }

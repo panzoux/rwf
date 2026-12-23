@@ -3,6 +3,7 @@
 //!
 //! | File | Merge key | A user entry … |
 //! |---|---|---|
+//! | colors.json | field name | overrides that colour, wherever it was set before |
 //! | keybindings.json | key, per mode | rebinds it; `null` / `"None"` unbinds it |
 //! | custom_functions.json | `Name` | same name replaces the default in place; a new name is appended |
 //! | menu_*.json | file name | a user file replaces the built-in menu as a whole |
@@ -16,7 +17,8 @@
 //! [`load_list_configs`] is the single entry point used by both startup
 //! (`AppState::new`) and reload (`Transition::ReloadConfig`), so the two cannot
 //! drift apart. `config.json` layers field-by-field through serde defaults and is
-//! not handled here beyond [`load_app_config`].
+//! not handled here beyond [`load_app_config`]; [`load_colors`] then goes over the
+//! colours in it, at startup (`main`) and on reload.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -25,7 +27,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 use crate::config::{
-    AppConfig, ConfigLoadResult, ConfigManager, ExtensionAssociation, FileTypeMapping,
+    AppConfig, ColorScheme, ConfigLoadResult, ConfigManager, ExtensionAssociation, FileTypeMapping,
 };
 use crate::custom_function::CustomFunction;
 use crate::keybindings::KeyBindings;
@@ -215,6 +217,68 @@ pub fn load_app_config(manager: &ConfigManager) -> (Option<AppConfig>, ConfigLoa
             (None, ConfigLoadResult::error(path, format!("{:?}", e)))
         }
     }
+}
+
+/// Lay colors.json over `colors`, the ones config.json gave (or the built-ins). A file
+/// that fails to load changes nothing. A key or colour name rwf does not know is
+/// reported in the note, since it would otherwise just look wrong on screen.
+pub fn load_colors(
+    path: &Path,
+    layering: ConfigLayering,
+    colors: &mut ColorScheme,
+) -> ConfigLoadResult {
+    let path_buf = path.to_path_buf();
+    if !layering.reads_user_files() {
+        return ConfigLoadResult::default_fallback(path_buf, "user config ignored");
+    }
+    if !path.exists() {
+        return ConfigLoadResult::default_fallback(path_buf, "no user file");
+    }
+    let merged = std::fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| merge_colors(&text, colors));
+    match merged {
+        Ok((merged, note)) => {
+            *colors = merged;
+            ConfigLoadResult::ok(path_buf).with_note(note)
+        }
+        Err(e) => {
+            tracing::warn!("Failed to load {:?}, keeping the colours: {}", path, e);
+            ConfigLoadResult::error(path_buf, e)
+        }
+    }
+}
+
+/// `base` with the colours in `text` over it, and the load-report note.
+fn merge_colors(text: &str, base: &ColorScheme) -> Result<(ColorScheme, String), String> {
+    let user: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut merged = serde_json::to_value(base).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    let mut problems = Vec::new();
+    for (key, value) in user {
+        if key.starts_with('_') || key == "Version" {
+            continue;
+        }
+        let Some(slot) = merged.get_mut(&key) else {
+            problems.push(format!("unknown key {key}"));
+            continue;
+        };
+        if let Some(name) = value.as_str() {
+            if !crate::config::COLOR_NAMES.contains(&name) {
+                problems.push(format!("{key}: unknown colour \"{name}\", shown as White"));
+            }
+        }
+        *slot = value;
+        count += 1;
+    }
+    let noun = if count == 1 { "colour" } else { "colours" };
+    let note = std::iter::once(format!("{count} {noun} set"))
+        .chain(problems)
+        .collect::<Vec<_>>()
+        .join("; ");
+    let merged = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+    Ok((merged, note))
 }
 
 /// Load keybindings.json over (or, in replace mode, instead of) the built-ins.

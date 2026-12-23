@@ -310,6 +310,7 @@ rwf ships a built-in version of every config file and **always loads it**. Your 
 | File | Matched by | An entry in your file… |
 |---|---|---|
 | `config.json` | field name | overrides that field |
+| `colors.json` | field name | overrides that colour, also one set in `config.json` |
 | `keybindings.json` | key, per mode | rebinds that key |
 | `custom_functions.json` | `Name` | replaces the built-in of the same name, or adds a new one |
 | `menu_*.json` | file name | replaces the built-in menu of that name as a whole |
@@ -349,19 +350,7 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
     "show_system": false,
     "date_format": "%Y-%m-%d %H:%M",
     "time_format": "TwentyFourHour",
-    "cjk_width": 2,
-    "colors": {
-      "foreground_color": "White",
-      "background_color": "Black",
-      "highlight_foreground_color": "Black",
-      "highlight_background_color": "Cyan",
-      "marked_file_color": "Cyan",
-      "directory_color": "BrightCyan",
-      "pane_border_color": "Red",
-      "ok_color": "Green",
-      "warning_color": "Yellow",
-      "error_color": "Red"
-    }
+    "cjk_width": 2
   },
   "file_operations": {
     "confirm_delete": true,
@@ -385,6 +374,24 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
   "session_persistence": true
 }
 ```
+
+### Colors (`colors.json`)
+
+Only the colours you want to change:
+
+```json
+{
+  "DirectoryColor": "LightGreen",
+  "PaneBorderColor": "DarkGray"
+}
+```
+
+`rwf --export-config-files DIR` writes every key. The names are `Black`, `Red`, `Green`,
+`Yellow`, `Blue`, `Magenta`, `Cyan`, `White`, `Gray`, `DarkGray`, and `Light…` (or `Bright…`)
+of the six hues. A key or name rwf does not know is listed in the load report (`Shift+F2`, `Z`).
+
+Colours used to be set under `Display` in `config.json`. That still works; a colour that is
+also in `colors.json` is taken from there. "edit colors file" in the config menu opens the file.
 
 ### Migemo (romaji → Japanese file names)
 
@@ -926,7 +933,7 @@ Press `Shift+Z` to reload configuration without restarting. This reloads:
 - Built-in file-type map (`file_type_map.json`)
 - Custom functions (`custom_functions.json`)
 - Registered folders (`registered_directory.json`)
-- Color schemes
+- Color scheme (`colors.json`)
 
 Press `Y` to launch your configured editor with the main config file for quick editing.
 

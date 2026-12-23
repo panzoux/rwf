@@ -1446,6 +1446,11 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
 
             // Reload the list-type files through the same path startup uses.
             let layering = crate::config_layers::ConfigLayering::current(&state.config);
+            let colors_result = crate::config_layers::load_colors(
+                config_manager.colors_path(),
+                layering,
+                &mut state.config.display.colors,
+            );
             let lists = crate::config_layers::load_list_configs(&config_manager, layering);
             state.extension_associations = lists.extension_associations;
             state.file_type_map = lists.file_type_map;
@@ -1463,7 +1468,8 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
                 .iter()
                 .find(|r| r.path == config_manager.keybindings_path())
                 .cloned();
-            state.config_load_results = std::iter::once(config_result)
+            state.config_load_results = [config_result, colors_result]
+                .into_iter()
                 .chain(kb_result)
                 .chain(lists.results)
                 .collect();
