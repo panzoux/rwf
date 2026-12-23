@@ -1,4 +1,4 @@
-//! File viewer UI widget (text and hex mode)
+//! File viewer UI widget (text, hex and image mode)
 //!
 //! Windowed rendering: only the visible viewport lines are decoded per frame.
 //! The line-offset index grows asynchronously; the status bar shows how many
@@ -43,8 +43,10 @@ pub fn render_viewer(
     let mode_label = match (viewer.mode, sbs_focused) {
         (ViewerMode::Text, false) => "Text Viewer",
         (ViewerMode::Hex, false) => "Hex Viewer",
+        (ViewerMode::Image, false) => "Image Viewer",
         (ViewerMode::Text, true) => "[Text Viewer]",
         (ViewerMode::Hex, true) => "[Hex Viewer]",
+        (ViewerMode::Image, true) => "[Image Viewer]",
     };
 
     // Search count + case label for the title (shown when results exist).
@@ -75,6 +77,12 @@ pub fn render_viewer(
         .buffer
         .as_ref()
         .map(|b| format!(" | Size: {}", format_with_commas(b.total_bytes())))
+        .unwrap_or_default();
+
+    // A media file whose preview failed: say why it is showing bytes instead.
+    let image_note = viewer
+        .image_failure()
+        .map(|d| format!(" | No preview: {d}"))
         .unwrap_or_default();
 
     let title = match viewer.mode {
@@ -110,21 +118,30 @@ pub fn render_viewer(
         }
         ViewerMode::Hex => {
             if viewer.buffer.is_none() {
-                format!(" {} | Loading… ", mode_label)
+                format!(" {} | Loading…{} ", mode_label, image_note)
             } else {
                 let total_bytes = viewer.buffer.as_ref().map(|b| b.total_bytes()).unwrap_or(0);
                 let byte_offset = viewer.line_offset * 16;
                 format!(
-                    " {} | 0x{:08X} / 0x{:08X} | {}{}{} ",
+                    " {} | 0x{:08X} / 0x{:08X} | {}{}{}{} ",
                     mode_label,
                     byte_offset,
                     total_bytes,
                     viewer.encoding.name(),
                     title_search,
-                    title_size
+                    title_size,
+                    image_note
                 )
             }
         }
+        ViewerMode::Image => match viewer.image.as_ref().and_then(|s| s.result.as_ref()) {
+            Some(Ok(img)) => format!(
+                " {} | {}×{}{} ",
+                mode_label, img.source_width, img.source_height, title_size
+            ),
+            Some(Err(_)) => format!(" {}{} ", mode_label, image_note),
+            None => format!(" {} | Loading… ", mode_label),
+        },
     };
 
     let block = Block::default()
@@ -157,6 +174,7 @@ pub fn render_viewer(
     match viewer.mode {
         ViewerMode::Text => render_text_content(frame, content_area, viewer, fg, bg),
         ViewerMode::Hex => render_hex_content(frame, content_area, viewer, fg, bg),
+        ViewerMode::Image => render_image_content(frame, content_area, viewer, fg, bg),
     }
 
     // ── Filename bar: path (left) + search status (right) ────────────────────
@@ -249,8 +267,15 @@ pub fn render_viewer(
             let hint = match viewer.mode {
                 ViewerMode::Text =>
                     " b:Hex/Text  e:Encoding  ←/→:Scroll  Shift+←/→/↑/↓:×10  Ctrl+F/Space:PgDn  Ctrl+B:PgUp  /:Search  Ctrl+U:ClearHL  Esc:Close",
+                ViewerMode::Image => " b:Image/Hex/Text  Esc:Close",
                 ViewerMode::Hex =>
                     " b:Hex/Text  e:Encoding  Shift+↑/↓:×10  PgDn/PgUp  Ctrl+F/Space:PgDn  Ctrl+B:PgUp  /:Search(hex/addr/text)  Ctrl+U:ClearHL  Esc:Close",
+            };
+            // A media file's `b` also cycles back to Image; say so in Text/Hex too.
+            let hint = if viewer.image.is_some() && !matches!(viewer.mode, ViewerMode::Image) {
+                hint.replacen("b:Hex/Text", "b:Image/Hex/Text", 1)
+            } else {
+                hint.to_string()
             };
             frame.render_widget(
                 Paragraph::new(hint).style(Style::default().fg(Color::DarkGray).bg(bg)),
@@ -286,6 +311,51 @@ fn format_with_commas(n: usize) -> String {
         out.push(c);
     }
     out.chars().rev().collect()
+}
+
+// ── Image rendering ───────────────────────────────────────────────────────────
+
+/// Draw the preview picture as half-block truecolor cells, centred in `area`.
+/// Pure computation over the already-decoded image (no I/O): a resize just
+/// re-fits it on the next frame.
+fn render_image_content(frame: &mut Frame, area: Rect, viewer: &ViewerState, fg: Color, bg: Color) {
+    let result = viewer.image.as_ref().and_then(|s| s.result.as_ref());
+    let img = match result {
+        Some(Ok(img)) => img,
+        Some(Err(f)) => {
+            frame.render_widget(
+                Paragraph::new(format!(" No preview: {}", f.detail))
+                    .style(Style::default().fg(fg).bg(bg)),
+                area,
+            );
+            return;
+        }
+        None => {
+            frame.render_widget(
+                Paragraph::new(" Loading preview…")
+                    .style(Style::default().fg(Color::DarkGray).bg(bg)),
+                area,
+            );
+            return;
+        }
+    };
+    let (cols, rows, cells) = super::image_cells::to_cells(img, area.width, area.height);
+    if cols == 0 {
+        return;
+    }
+    // fit_cells keeps cols ≤ width and rows ≤ height; saturating_sub is belt and braces.
+    let x0 = area.x + area.width.saturating_sub(cols) / 2;
+    let y0 = area.y + area.height.saturating_sub(rows) / 2;
+    let buf = frame.buffer_mut();
+    for (i, (upper, lower)) in cells.iter().enumerate() {
+        let x = x0 + (i % usize::from(cols)) as u16;
+        let y = y0 + (i / usize::from(cols)) as u16;
+        if let Some(cell) = buf.cell_mut((x, y)) {
+            cell.set_symbol("▄")
+                .set_fg(Color::Rgb(lower.0, lower.1, lower.2))
+                .set_bg(Color::Rgb(upper.0, upper.1, upper.2));
+        }
+    }
 }
 
 // ── Text rendering ────────────────────────────────────────────────────────────
@@ -759,6 +829,27 @@ fn highlight_spans(
 
 /// Rendered in the viewer area when the cursor is on a directory.
 /// `dir_counts`: `Some((file_count, folder_count))` when the directory is cached.
+/// SideBySide viewer side when the anchored pane has no entry under the cursor.
+pub fn render_empty_preview(
+    frame: &mut Frame,
+    area: Rect,
+    colors: &ColorScheme,
+    sbs_focused: bool,
+) {
+    let fg = parse_color(&colors.text_viewer_foreground_color);
+    let bg = parse_color(&colors.text_viewer_background_color);
+    let title = if sbs_focused {
+        " [Preview] "
+    } else {
+        " Preview "
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .style(Style::default().fg(fg).bg(bg));
+    frame.render_widget(block, area);
+}
+
 pub fn render_dir_preview(
     frame: &mut Frame,
     area: Rect,
@@ -888,6 +979,106 @@ mod tests {
                 render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
             })
             .expect("draw");
+    }
+
+    /// The top border row of the drawn viewer, as one string.
+    fn top_row(terminal: &Terminal<TestBackend>, width: u16) -> String {
+        (0..width)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn image_mode_draws_half_block_cells_with_the_picture_colours() {
+        let mut viewer = smoke_viewer();
+        viewer.mode = ViewerMode::Image;
+        let img =
+            rwf_lib::media_preview::CanonicalImage::new(1, 2, vec![255, 0, 0, 0, 0, 255]).unwrap();
+        viewer.apply_image_preview(Ok(img));
+        let colors = ColorScheme::default();
+        let mut terminal = Terminal::new(TestBackend::new(20, 10)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        let drawn: Vec<_> = buf.content().iter().filter(|c| c.symbol() == "▄").collect();
+        assert!(!drawn.is_empty(), "picture must be drawn");
+        // The 1×2 picture is upscaled to fill the area: red on top, blue below.
+        let (red, blue) = (Color::Rgb(255, 0, 0), Color::Rgb(0, 0, 255));
+        assert!(drawn
+            .iter()
+            .all(|c| [red, blue].contains(&c.bg) && [red, blue].contains(&c.fg)));
+        assert_eq!(drawn.first().map(|c| c.bg), Some(red), "top pixel is red");
+        assert_eq!(
+            drawn.last().map(|c| c.fg),
+            Some(blue),
+            "bottom pixel is blue"
+        );
+        let top = top_row(&terminal, 20);
+        assert!(top.contains("Image Viewer"), "{top}");
+    }
+
+    /// The title reports the file's own size, not the ≤640 px cached frame's.
+    #[test]
+    fn image_title_shows_the_original_size() {
+        let mut viewer = smoke_viewer();
+        viewer.mode = ViewerMode::Image;
+        let img = rwf_lib::media_preview::CanonicalImage::new(1, 2, vec![0; 6])
+            .unwrap()
+            .with_source_size(3000, 6000);
+        viewer.apply_image_preview(Ok(img));
+        let colors = ColorScheme::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
+            })
+            .expect("draw");
+        let top = top_row(&terminal, 100);
+        assert!(top.contains("3000×6000"), "{top}");
+    }
+
+    #[test]
+    fn image_mode_while_the_preview_loads_says_so() {
+        let mut viewer = smoke_viewer();
+        viewer.mode = ViewerMode::Image;
+        viewer.image = Some(rwf_lib::model::ImagePreviewState::default());
+        let colors = ColorScheme::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
+            })
+            .expect("draw");
+        let top = top_row(&terminal, 60);
+        assert!(top.contains("Image Viewer | Loading"), "{top}");
+    }
+
+    #[test]
+    fn hex_fallback_title_names_the_preview_failure() {
+        let mut viewer = smoke_viewer();
+        viewer.mode = ViewerMode::Image;
+        viewer.apply_image_preview(Err(rwf_lib::media_preview::PreviewFailure::unavailable(
+            "ffmpeg not found on PATH",
+        )));
+        let colors = ColorScheme::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 10)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_viewer(frame, area, &viewer, &colors, UIMode::Viewer, "", "", false);
+            })
+            .expect("draw");
+        let top = top_row(&terminal, 100);
+        assert!(
+            top.contains("No preview: ffmpeg not found on PATH"),
+            "{top}"
+        );
     }
 
     /// M7 S2-2: render_viewer must not panic with the search input bar active.

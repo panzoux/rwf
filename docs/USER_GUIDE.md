@@ -24,7 +24,7 @@ The Two-Pane File Manager is a terminal-based file manager built in Rust that pr
 - **Advanced search** with wildcards, regex, and migemo support
 - **Registered folders** for quick navigation
 - **Multiple display modes** (1-8 columns or detailed view)
-- **Text/hex viewer** with encoding support
+- **Text/hex/image viewer** with encoding support; images and videos preview as truecolor blocks when `ffmpeg` is on PATH
 - **Pattern-based batch rename**
 - **File comparison** and split/join operations
 - **Session persistence** with tab restoration
@@ -276,6 +276,26 @@ When in text/hex viewer:
 | `F3` | Next Match | Find next search result |
 | `Shift+F3` | Previous Match | Find previous search result |
 | `Shift+E` | Cycle Encoding | Cycle through text encodings |
+
+Image and video files (`png jpg jpeg gif bmp webp tif tiff ico mp4 mkv mov avi webm wmv m4v`)
+open in **Image** mode: the first frame (videos: at 3 s) is shown as truecolor blocks.
+This needs `ffmpeg` on `PATH`; without it, or for a file ffmpeg cannot read, the viewer
+shows the bytes in Hex mode and the title says why. `b` cycles Image → Hex → Text.
+Previews are cached in `%LOCALAPPDATA%\rwf\thumbs\` (Linux/macOS: `~/.cache/rwf/thumbs/`),
+trimmed to 30 days / 256 MB.
+
+Video thumbnails decode on the CPU by default. To try GPU decoding, set an ffmpeg
+`-hwaccel` method in `config.json` (`ffmpeg -hwaccels` lists the ones your build has):
+
+```json
+"ImagePreview": { "HwAccel": "auto" }
+```
+
+Typical values: `auto`, `cuda` (NVIDIA), `d3d11va` / `dxva2` (Windows, any vendor), `qsv`
+(Intel), `vaapi` (Linux). Empty means CPU. If a video fails with the setting, it is decoded
+again on the CPU, so a wrong value only costs time. For a single frame the GPU's start-up
+often outweighs the decode it saves (on an Intel HD 620, `d3d11va` was 3-5x slower than
+the CPU), so measure before keeping it on.
 
 ## Configuration
 

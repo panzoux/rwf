@@ -37,6 +37,7 @@ pub mod log_manager;
 pub mod logging;
 pub mod macro_syntax;
 pub mod magic;
+pub mod media_preview;
 pub mod model;
 pub mod pattern_rename;
 pub mod pipe_to_action;
@@ -91,6 +92,9 @@ mod archive_integration_tests;
 
 #[cfg(test)]
 mod registered_folder_integration_tests;
+
+#[cfg(test)]
+mod viewer_image_tests;
 
 #[cfg(test)]
 mod search_integration_tests;

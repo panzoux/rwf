@@ -61,6 +61,6 @@ pub use ui::{
     PANE_SPLIT_STEP,
 };
 pub use viewer::{
-    line_number_digits, viewer_text_columns, FileBytes, LineIndex, TextEncoding, ViewerBuffer,
-    ViewerMode, ViewerState,
+    line_number_digits, viewer_text_columns, FileBytes, ImagePreviewState, LineIndex, TextEncoding,
+    ViewerBuffer, ViewerMode, ViewerState,
 };
