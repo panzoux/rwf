@@ -16,6 +16,39 @@ mod tests {
         assert!(result.ui_changed);
     }
 
+    /// A config naming a one-word dictionary and no C/Migemo library.
+    fn migemo_config(dir: &TempDir, use_migemo: bool) -> AppConfig {
+        let dict = dir.path().join("migemo-dict");
+        std::fs::write(&dict, "にほん\t日本\n").unwrap();
+        let mut config = AppConfig::default();
+        config.search.use_migemo = use_migemo;
+        config.search.dict_path = Some(dict.to_string_lossy().into_owned());
+        config.search.migemo_library = Some("no-such-library".to_string());
+        config
+    }
+
+    #[test]
+    fn use_migemo_false_leaves_migemo_off_with_a_dictionary_present() {
+        let dir = TempDir::new().unwrap();
+        let on = AppState::new(migemo_config(&dir, true));
+        assert!(on.search.matches_query("日本.txt", "nihon"));
+
+        let off = AppState::new(migemo_config(&dir, false));
+        assert!(!off.search.use_migemo);
+        assert!(!off.search.matches_query("日本.txt", "nihon"));
+    }
+
+    #[test]
+    fn use_migemo_follows_a_config_change() {
+        let dir = TempDir::new().unwrap();
+        let mut state = AppState::new(migemo_config(&dir, true));
+        for use_migemo in [false, true] {
+            let config = Box::new(migemo_config(&dir, use_migemo));
+            update_state(&mut state, Transition::UpdateConfig { config });
+            assert_eq!(state.search.matches_query("日本.txt", "nihon"), use_migemo);
+        }
+    }
+
     #[test]
     fn test_update_config_transition() {
         let mut state = test_state();

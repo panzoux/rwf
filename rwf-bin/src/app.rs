@@ -79,6 +79,9 @@ pub struct App {
     pending_diag_report: bool,
 }
 
+/// Migemo status in the version lines when the user switched it off.
+const MIGEMO_OFF: &str = "off (Search.UseMigemo)";
+
 impl App {
     pub fn with_state_and_keybindings(
         state: AppState,
@@ -189,6 +192,7 @@ impl App {
         let log_path = state.log_manager.log_path().to_string_lossy().into_owned();
         let log_level = state.config.log_level.to_filter_string();
         let migemo = match state.search.migemo_engine_label() {
+            _ if !state.config.search.use_migemo => MIGEMO_OFF,
             Some(label) if label == "built-in" => "available (built-in)",
             Some(_) => "available (C/Migemo)",
             None => "unavailable",
@@ -212,6 +216,7 @@ impl App {
             state.search.migemo_dict_path(),
             state.search.migemo_engine_label(),
         ) {
+            _ if !state.config.search.use_migemo => MIGEMO_OFF.to_string(),
             (Some(dict), Some(engine)) => format!("{dict} [{engine}]"),
             (None, Some(engine)) => format!("available [{engine}]"),
             _ => "unavailable".to_string(),

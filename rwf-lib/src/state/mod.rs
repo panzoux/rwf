@@ -194,17 +194,21 @@ impl AppState {
         );
 
         let mut search = SearchModel::new();
-        match search.load_migemo_dict_auto(
-            config.search.dict_path.as_deref(),
-            config.search.migemo_library.as_deref(),
-        ) {
-            Ok(_) => {
-                search.use_migemo = true;
-                tracing::info!("Migemo dictionary loaded successfully; migemo search enabled");
+        if config.search.use_migemo {
+            match search.load_migemo_dict_auto(
+                config.search.dict_path.as_deref(),
+                config.search.migemo_library.as_deref(),
+            ) {
+                Ok(_) => {
+                    search.use_migemo = true;
+                    tracing::info!("Migemo dictionary loaded successfully; migemo search enabled");
+                }
+                Err(e) => {
+                    tracing::warn!("Migemo dictionary load failed (Dictionary search feature will fallback to substring matching): {}", e);
+                }
             }
-            Err(e) => {
-                tracing::warn!("Migemo dictionary load failed (Dictionary search feature will fallback to substring matching): {}", e);
-            }
+        } else {
+            tracing::info!("Migemo is off (Search.UseMigemo is false in config.json)");
         }
 
         // Phase 7.26: every list-type file layers over its built-in defaults. The
@@ -259,6 +263,14 @@ impl AppState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    /// Follow `Search.UseMigemo` after a config change. Turning migemo off (and back on)
+    /// applies at once; a dictionary skipped at startup stays unread until the next one,
+    /// since converting it can take seconds.
+    fn apply_use_migemo(&mut self) {
+        self.search.use_migemo =
+            self.config.search.use_migemo && self.search.is_migemo_dict_loaded();
     }
 
     /// Park the active tab's live UI state on the tab itself: the cursor side, and the
@@ -1412,6 +1424,7 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             let old_workers = state.config.worker_pool_size;
             let old_migemo = state.config.search.dict_path.clone();
             let old_migemo_library = state.config.search.migemo_library.clone();
+            let old_use_migemo = state.config.search.use_migemo;
 
             // Reload config.json. A file that fails to load keeps the running config.
             let (new_config, config_result) =
@@ -1495,6 +1508,10 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             if state.config.search.migemo_library != old_migemo_library {
                 restart_items.push("Migemo library path");
             }
+            state.apply_use_migemo();
+            if state.config.search.use_migemo && !old_use_migemo && !state.search.use_migemo {
+                restart_items.push("Migemo search");
+            }
             if !restart_items.is_empty() {
                 messages.push(format!(
                     "  Note: restart required to apply: {}.",
@@ -1511,6 +1528,7 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
         Transition::UpdateConfig { config } => {
             state.jobs.max_parallel = config.worker_pool_size;
             state.config = *config;
+            state.apply_use_migemo();
             for change in
                 state
                     .polling

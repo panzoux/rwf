@@ -62,7 +62,7 @@
   "Search": {
     "CaseSensitive": false,
     "UseRegex": false,
-    "UseMigemo": false,
+    "UseMigemo": true,
     "DictPath": null,
     "MigemoLibrary": null,
     "SearchDebounceMs": 150,

@@ -1059,7 +1059,7 @@ pub struct SearchConfig {
     pub case_sensitive: bool,
     /// Use regex patterns by default
     pub use_regex: bool,
-    /// Use migemo search by default
+    /// Match Japanese names from romaji when a migemo dictionary is found
     pub use_migemo: bool,
     /// Path to a migemo dictionary file (or a directory holding one); tried before the default search paths
     #[serde(rename = "DictPath")]
@@ -1093,7 +1093,7 @@ impl Default for SearchConfig {
         Self {
             case_sensitive: false,
             use_regex: false,
-            use_migemo: false,
+            use_migemo: true,
             dict_path: None,
             migemo_library: None,
             search_debounce_ms: 150,

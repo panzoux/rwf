@@ -372,7 +372,7 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
   "search": {
     "case_sensitive": false,
     "use_regex": false,
-    "use_migemo": false,
+    "use_migemo": true,
     "max_results": 1000
   },
   "ui": {
@@ -396,6 +396,11 @@ Leap (`F3`) and incremental search match Japanese names from romaji input
    dictionary as is. The 64-bit rwf needs the 64-bit DLL.
 2. **Built-in** (`rustmigemo`) — used when no working C/Migemo library is found.
    Converts the text dictionary on first use (a few seconds, cached afterwards).
+
+Migemo is used whenever a dictionary is found. `"Search": { "UseMigemo": false }` in
+`config.json` turns it off (plain substring matching); the start-up version line then says
+`Migemo: off`. Before 2026-12 this setting was ignored, so a `config.json` exported by an
+older rwf may still carry `false`.
 
 **Getting C/Migemo (Windows)** — rwf does not ship the dictionary (it comes from
 the SKK dictionary and is GPL). Run `scripts\install-migemo.ps1` (add `-WhatIf` to
