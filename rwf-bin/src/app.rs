@@ -4708,6 +4708,59 @@ mod jump_depth_key_tests {
 }
 
 #[cfg(test)]
+mod history_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+    use rwf_lib::model::ui::ActivePane;
+
+    /// Shift+arrows and `Enter` through the real key path: another tab's row
+    /// moves the current tab only, and its directory read is submitted.
+    #[tokio::test]
+    async fn enter_on_another_tabs_row_reads_it_into_the_current_tab() {
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.tabs.create_tab();
+        state.tabs.active_index = 0;
+        state.ui.active_pane = ActivePane::Left;
+        state.tabs.tabs[1].left_pane.current_location =
+            rwf_lib::Location::Local(std::path::PathBuf::from("/rwf-test/other-tab"));
+        let before = format!("{:?}", state.tabs.tabs[1].history);
+        for transition in rwf_lib::input::action_to_transitions(
+            &state,
+            &rwf_lib::keybindings::Action::ShowHistoryDialog,
+        ) {
+            rwf_lib::state::update_state(&mut state, transition);
+        }
+        let mut app =
+            App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+        app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.state.dialogs.current().map(|d| d.title.as_str()),
+            Some("History [Tab 2 | Left]")
+        );
+        app.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(app.state.dialogs.is_empty());
+        assert_eq!(app.state.tabs.active_index, 0);
+        assert!(app
+            .state
+            .active_pane()
+            .current_location
+            .display_path()
+            .ends_with("other-tab"));
+        assert_eq!(format!("{:?}", app.state.tabs.tabs[1].history), before);
+        // The pane waits for a read that was really submitted.
+        let job_id = app.state.active_pane().active_job_id.expect("a read");
+        assert!(matches!(
+            app.state.jobs.active.get(&job_id).map(|j| &j.spec.kind),
+            Some(JobKind::ReadDirectory { location, .. })
+                if location.display_path().ends_with("other-tab")
+        ));
+    }
+}
+
+#[cfg(test)]
 mod sbs_refresh_guard_tests {
     use super::*;
     use rwf_lib::model::{UIMode, ViewerLayout};

@@ -22,6 +22,8 @@ mod file_mask;
 mod frame;
 mod help;
 mod history;
+#[cfg(test)]
+mod history_tests;
 mod job_manager;
 mod jump_to_file;
 mod jump_to_path;
@@ -92,11 +94,10 @@ use rwf_lib::dialog::{
     ActionConfirmDialog, CloseTabWithActiveJobDialog, CompressionDialog, ContextMenuDialog,
     CustomFunctionMenuDialog, CustomFunctionSelectorContent, DeleteConfirmDialog, Dialog,
     DialogContent, DialogUiState, DriveSelectionDialog, ErrorDialog, FileConflictDialog,
-    FileInfoDialog, FileMaskDialog, HelpDialog, HistoryDialogContent, InputDialog,
-    JobManagerContent, JumpToFileDialog, JumpToPathDialog, OpenWithPickerDialog,
-    OperationReportDialogContent, PatternRenameContent, RegisteredFolderSelectorContent,
-    SimpleRenameDialog, SortDialog, TrashBrowserDialog, TypeMismatchWarningDialog,
-    WildcardMarkDialog,
+    FileInfoDialog, FileMaskDialog, HelpDialog, InputDialog, JobManagerContent, JumpToFileDialog,
+    JumpToPathDialog, OpenWithPickerDialog, OperationReportDialogContent, PatternRenameContent,
+    RegisteredFolderSelectorContent, SimpleRenameDialog, SortDialog, TrashBrowserDialog,
+    TypeMismatchWarningDialog, WildcardMarkDialog,
 };
 use tracing::debug;
 
@@ -327,18 +328,13 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             // spacer(1) + label(1) + target(1) + buttons(1) = 10
             10u16
         }
-        DialogContent::HistoryDialog(HistoryDialogContent {
-            left_entries,
-            right_entries,
-            active_pane,
-            ..
-        }) => {
-            use rwf_lib::model::ui::ActivePane;
-            let len = match active_pane {
-                ActivePane::Left => left_entries.len(),
-                ActivePane::Right => right_entries.len(),
-            };
-            (len as u16 + 2).max(5)
+        DialogContent::HistoryDialog(history) => {
+            // search(1) + separator(1) + list + hint(1) + borders(2). Sized for
+            // the longest view, so switching views does not resize the dialog.
+            u16::try_from(history.max_rows())
+                .unwrap_or(u16::MAX)
+                .saturating_add(5)
+                .max(7)
         }
         DialogContent::DriveSelection(DriveSelectionDialog {
             drives,
@@ -628,6 +624,7 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             ((max_label as u16 + padding).max(24)).min(screen_width.saturating_sub(2))
         }
         DialogContent::PatternRename { .. }
+        | DialogContent::HistoryDialog(_)
         | DialogContent::JumpToPath(_)
         | DialogContent::JumpToFile(_) => ((screen_width * 80) / 100)
             .max(40)
@@ -810,25 +807,8 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
         DialogContent::CreateLink(d) => {
             render_create_link_dialog(frame, content_area, d);
         }
-        DialogContent::HistoryDialog(HistoryDialogContent {
-            left_entries,
-            right_entries,
-            left_selected,
-            right_selected,
-            left_current_pos,
-            right_current_pos,
-            active_pane,
-        }) => {
-            use rwf_lib::model::ui::ActivePane;
-            let (entries, selected, current_pos) = match active_pane {
-                ActivePane::Left => (left_entries.as_slice(), *left_selected, *left_current_pos),
-                ActivePane::Right => (
-                    right_entries.as_slice(),
-                    *right_selected,
-                    *right_current_pos,
-                ),
-            };
-            render_history_dialog(frame, content_area, entries, selected, current_pos);
+        DialogContent::HistoryDialog(history) => {
+            render_history_dialog(frame, content_area, history, &state.search);
         }
         DialogContent::DriveSelection(selector) => {
             render_drive_selection_dialog(frame, content_area, selector, &state.search);
@@ -1249,7 +1229,6 @@ pub fn handle_dialog_input(
         return help::handle_input(d, key, search);
     }
 
-    // HistoryDialog — Up/Down/j/k: navigate, Tab/Left/Right/h/l: switch pane, Enter: jump, Esc: cancel
     // DriveSelection dialog — incremental search + arrow navigation
     if let DialogContent::DriveSelection(d) = &mut dialog.content {
         return drive_selection::handle_input(d, key, search);
@@ -1301,8 +1280,9 @@ pub fn handle_dialog_input(
         return registered_folder::handle_input(d, key, search);
     }
 
+    // HistoryDialog — incremental search, pane/tab switching, all-tabs view
     if matches!(&dialog.content, DialogContent::HistoryDialog(_)) {
-        return history::handle_input(dialog, key);
+        return history::handle_input(dialog, key, search);
     }
 
     // FileConflict dialog - custom input handling with textbox

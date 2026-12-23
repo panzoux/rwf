@@ -6,7 +6,7 @@
 use rwf_lib::dialog::{
     ActionConfirmDialog, CompressionDialog, ConfirmableAction, ContextMenuDialog,
     CustomFunctionMenuDialog, DeleteConfirmDialog, DialogContent, ExtractionConfirmDialog,
-    FileMaskDialog, HistoryDialogContent, InputDialog, OpenWithPickerDialog, PatternRenameContent,
+    FileMaskDialog, HistoryTarget, InputDialog, OpenWithPickerDialog, PatternRenameContent,
     SimpleRenameDialog, SortDialog, TrashBrowserDialog, TypeMismatchWarningDialog,
     WildcardMarkDialog,
 };
@@ -384,32 +384,20 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 }
                 return None;
             }
-            DialogContent::HistoryDialog(HistoryDialogContent {
-                left_entries,
-                right_entries,
-                left_selected,
-                right_selected,
-                active_pane,
-                ..
-            }) => {
-                use rwf_lib::model::ui::ActivePane;
-                let (entries, selected_index, pane) = match active_pane {
-                    ActivePane::Left => (left_entries.as_slice(), *left_selected, ActivePane::Left),
-                    ActivePane::Right => {
-                        (right_entries.as_slice(), *right_selected, ActivePane::Right)
+            DialogContent::HistoryDialog(history) => {
+                let transition = match history.enter_target(&state.search)? {
+                    HistoryTarget::HistoryIndex { pane, index } => {
+                        rwf_lib::state::Transition::NavigateToHistoryIndex { pane, index }
+                    }
+                    HistoryTarget::Location(location) => {
+                        rwf_lib::state::Transition::ChangeLocation {
+                            pane: state.ui.active_pane,
+                            location,
+                        }
                     }
                 };
-                if entries.get(selected_index).is_some() {
-                    let result = rwf_lib::state::update_state(
-                        state,
-                        rwf_lib::state::Transition::NavigateToHistoryIndex {
-                            pane,
-                            index: selected_index,
-                        },
-                    );
-                    return result.jobs_to_start.into_iter().next();
-                }
-                return None;
+                let result = rwf_lib::state::update_state(state, transition);
+                return result.jobs_to_start.into_iter().next();
             }
             DialogContent::ReadFailure(rwf_lib::dialog::ReadFailureDialog {
                 tab_id,

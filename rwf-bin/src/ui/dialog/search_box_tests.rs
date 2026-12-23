@@ -17,7 +17,7 @@ use super::{
 };
 
 /// A state whose search uses migemo with a one-word dictionary (けんさく → 検索).
-fn migemo_state() -> AppState {
+pub(super) fn migemo_state() -> AppState {
     let dir = tempfile::tempdir().expect("tempdir");
     let dict = dir.path().join("migemo-dict");
     std::fs::write(&dict, ";; test\nけんさく\t検索\n").expect("write dict");
@@ -27,12 +27,12 @@ fn migemo_state() -> AppState {
     state
 }
 
-fn press(state: &mut AppState, code: KeyCode, modifiers: KeyModifiers) -> DialogAction {
+pub(super) fn press(state: &mut AppState, code: KeyCode, modifiers: KeyModifiers) -> DialogAction {
     let dialog = state.dialogs.current_mut().expect("dialog");
     handle_dialog_input(dialog, KeyEvent::new(code, modifiers), Some(&state.search))
 }
 
-fn type_text(state: &mut AppState, text: &str) {
+pub(super) fn type_text(state: &mut AppState, text: &str) {
     for c in text.chars() {
         press(state, KeyCode::Char(c), KeyModifiers::NONE);
     }
@@ -40,12 +40,12 @@ fn type_text(state: &mut AppState, text: &str) {
 
 /// Sets the query in one step. Typing it would search every half-typed prefix,
 /// and `rustmigemo` panics on some of those with a dictionary this small.
-fn set_filter(state: &mut AppState, query: &str) {
+pub(super) fn set_filter(state: &mut AppState, query: &str) {
     let dialog = state.dialogs.current_mut().expect("dialog");
     dialog.content.set_filter(query.to_string());
 }
 
-fn draw(state: &AppState, width: u16, height: u16) -> Buffer {
+pub(super) fn draw(state: &AppState, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     let dialog = state.dialogs.current().expect("dialog");
     terminal
@@ -55,7 +55,7 @@ fn draw(state: &AppState, width: u16, height: u16) -> Buffer {
 }
 
 /// Text of row `y`, skipping the filler cell behind each wide character.
-fn row_text(buf: &Buffer, y: u16) -> String {
+pub(super) fn row_text(buf: &Buffer, y: u16) -> String {
     let mut out = String::new();
     let mut x = 0;
     while x < buf.area.width {
@@ -67,7 +67,7 @@ fn row_text(buf: &Buffer, y: u16) -> String {
 }
 
 /// The list row drawn with the selection highlight.
-fn selected_row(buf: &Buffer) -> String {
+pub(super) fn selected_row(buf: &Buffer) -> String {
     let rows: Vec<String> = (0..buf.area.height)
         .filter(|&y| {
             (0..buf.area.width).any(|x| {

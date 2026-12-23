@@ -70,7 +70,9 @@ pub use file_conflict::FileConflictDialog;
 pub use file_info::FileInfoDialog;
 pub use file_mask::FileMaskDialog;
 pub use help::HelpDialog;
-pub use history_dialog::HistoryDialogContent;
+pub use history_dialog::{
+    HistoryDialogContent, HistoryPane, HistoryRow, HistoryTab, HistoryTarget,
+};
 pub use input::{validate_new_entry_name, InputDialog};
 pub use job_manager::JobManagerContent;
 pub use jump_to_file::JumpToFileDialog;
@@ -909,28 +911,17 @@ impl Dialog {
         }
     }
 
-    /// Create a navigation history dialog showing both panes
+    /// Create a navigation history dialog, showing the active pane of the
+    /// current tab first
     pub fn history_dialog(
-        tab_index: usize,
+        tabs: Vec<HistoryTab>,
+        current_tab: usize,
         active_pane: crate::model::ui::ActivePane,
-        left_entries: Vec<Location>,
-        left_current_pos: usize,
-        right_entries: Vec<Location>,
-        right_current_pos: usize,
     ) -> Self {
-        let pane_label = match active_pane {
-            crate::model::ui::ActivePane::Left => "Left",
-            crate::model::ui::ActivePane::Right => "Right",
-        };
+        let content = HistoryDialogContent::new(tabs, current_tab, active_pane);
         Self {
-            title: format!("History [Tab {} | {}]", tab_index + 1, pane_label),
-            content: DialogContent::HistoryDialog(HistoryDialogContent::new(
-                left_entries,
-                right_entries,
-                left_current_pos,
-                right_current_pos,
-                active_pane,
-            )),
+            title: content.title(),
+            content: DialogContent::HistoryDialog(content),
         }
     }
 
@@ -1313,6 +1304,14 @@ impl DialogContent {
             }
             DialogContent::DriveSelection(DriveSelectionDialog { filter, .. }) => {
                 *filter = new_filter;
+            }
+            DialogContent::HistoryDialog(HistoryDialogContent {
+                filter,
+                selected_index,
+                ..
+            }) => {
+                *filter = new_filter;
+                *selected_index = 0;
             }
             _ => {}
         }

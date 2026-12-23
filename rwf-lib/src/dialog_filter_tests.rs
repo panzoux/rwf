@@ -1,9 +1,12 @@
 //! One filter per filterable dialog, through `SearchModel::matches_query` (8.12 T6).
 
-use crate::dialog::{Dialog, DialogContent, RegisteredFolder, RegisteredFolderSelectorContent};
+use crate::dialog::{
+    Dialog, DialogContent, HistoryDialogContent, HistoryPane, HistoryTab, HistoryTarget,
+    RegisteredFolder, RegisteredFolderSelectorContent,
+};
 use crate::model::drive::{DriveInfo, DriveType};
 use crate::model::ui::ActivePane;
-use crate::model::SearchModel;
+use crate::model::{Location, SearchModel};
 use crate::state::{update_state, Transition};
 use crate::test_utils::test_state;
 
@@ -100,4 +103,57 @@ fn confirm_transition_goes_to_the_filtered_drive() {
 
     let location = state.active_pane().current_location.display_path();
     assert!(location.ends_with("two"), "{location}");
+}
+
+fn history_pane(paths: &[&str]) -> HistoryPane {
+    HistoryPane {
+        entries: paths.iter().map(|p| Location::Local((*p).into())).collect(),
+        current_pos: paths.len().saturating_sub(1),
+    }
+}
+
+#[test]
+fn history_rows_keep_the_original_index_through_the_filter() {
+    let search = SearchModel::new();
+    let tab = HistoryTab {
+        left: history_pane(&["/a/x", "/b/y", "/c/x"]),
+        right: history_pane(&[]),
+    };
+    let mut history = HistoryDialogContent::new(vec![tab], 0, ActivePane::Left);
+    history.filter = "x".to_string();
+    history.selected_index = 9;
+    let indices: Vec<usize> = history
+        .filtered_rows(&search)
+        .iter()
+        .map(|r| r.index)
+        .collect();
+    assert_eq!(indices, vec![2, 0]);
+    assert_eq!(
+        history.enter_target(&search),
+        Some(HistoryTarget::HistoryIndex {
+            pane: ActivePane::Left,
+            index: 0
+        })
+    );
+    history.toggle_all_tabs();
+    assert_eq!(
+        history.enter_target(&search),
+        Some(HistoryTarget::Location(Location::Local("/c/x".into())))
+    );
+}
+
+#[test]
+fn empty_history_has_nothing_to_act_on() {
+    let search = SearchModel::new();
+    for tabs in [Vec::new(), vec![HistoryTab::default()]] {
+        let mut history = HistoryDialogContent::new(tabs, 0, ActivePane::Right);
+        for _ in 0..2 {
+            history.step_tab(true);
+            history.step_tab(false);
+            history.toggle_side();
+            assert!(history.filtered_rows(&search).is_empty());
+            assert_eq!(history.enter_target(&search), None);
+            history.toggle_all_tabs();
+        }
+    }
 }

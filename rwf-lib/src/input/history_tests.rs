@@ -133,11 +133,13 @@ mod tests {
 
         let transitions = action_to_transitions(&state, &Action::ShowHistoryDialog);
         if let Some(Transition::ShowDialog { dialog }) = transitions.first() {
-            if let crate::dialog::DialogContent::HistoryDialog(
-                crate::dialog::HistoryDialogContent { left_entries, .. },
-            ) = &dialog.content
-            {
-                let paths: Vec<String> = left_entries.iter().map(|l| l.display_path()).collect();
+            if let crate::dialog::DialogContent::HistoryDialog(history) = &dialog.content {
+                let paths: Vec<String> = history.tabs[0]
+                    .left
+                    .entries
+                    .iter()
+                    .map(|l| l.display_path())
+                    .collect();
                 assert!(
                     paths.iter().any(|p| p.contains("docs")),
                     "history must include /docs"
@@ -179,22 +181,15 @@ mod tests {
 
         let transitions = action_to_transitions(&state, &Action::ShowHistoryDialog);
         if let Some(Transition::ShowDialog { dialog }) = transitions.first() {
-            if let crate::dialog::DialogContent::HistoryDialog(
-                crate::dialog::HistoryDialogContent {
-                    left_selected,
-                    left_current_pos,
-                    left_entries,
-                    ..
-                },
-            ) = &dialog.content
-            {
+            if let crate::dialog::DialogContent::HistoryDialog(history) = &dialog.content {
+                let left = &history.tabs[0].left;
                 assert_eq!(
-                    left_selected, left_current_pos,
-                    "cursor must start at current history position"
+                    history.selected_index, 0,
+                    "cursor must start at current history position (the top row)"
                 );
                 assert_eq!(
-                    *left_current_pos,
-                    left_entries.len() - 1,
+                    left.current_pos,
+                    left.entries.len() - 1,
                     "current_pos should be at newest entry"
                 );
             } else {
