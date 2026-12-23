@@ -170,7 +170,11 @@ fn pad_compact_dict(bytes: &[u8]) -> Option<Vec<u8>> {
     // are counted on loading and each needs a bit after its 0, so it gets a whole
     // spare node, and only at the length that breaks.
     let (bits, words) = take_bit_vector(&mut rest)?;
-    let spare: &[bool] = if bits % 64 == 0 { &[false, true] } else { &[] };
+    let spare: &[bool] = if bits.is_multiple_of(64) {
+        &[false, true]
+    } else {
+        &[]
+    };
     push_bit_vector(&mut out, bits, words, spare);
     let value_ids = take_u32(&mut rest)?;
     out.extend(value_ids.to_be_bytes());
@@ -201,7 +205,7 @@ fn take_bit_vector(rest: &mut &[u8]) -> Option<(u32, Vec<u64>)> {
 fn push_bit_vector(out: &mut Vec<u8>, bits: u32, mut words: Vec<u64>, spare: &[bool]) {
     let mut len = bits as usize;
     for &bit in spare {
-        if len % 64 == 0 {
+        if len.is_multiple_of(64) {
             words.push(0);
         }
         if bit {

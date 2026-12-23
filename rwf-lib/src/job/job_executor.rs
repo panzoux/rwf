@@ -63,7 +63,7 @@ pub struct JobExecutor<B: FilesystemBackend, A: ArchiveHandler> {
     event_sender: mpsc::UnboundedSender<JobEvent>,
 }
 
-impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
+impl<B: FilesystemBackend, A: ArchiveHandler + 'static> JobExecutor<B, A> {
     /// Create a new JobExecutor
     ///
     /// # Arguments
@@ -320,31 +320,13 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                     "SuspendAndRun reached worker pool unexpectedly".to_string(),
                 )
             }
-            JobKind::CountDirectoryEntries { location } => {
-                let counted = location.path().map(|p| {
-                    let mut files = 0usize;
-                    let mut dirs = 0usize;
-                    if let Ok(rd) = std::fs::read_dir(p) {
-                        for e in rd.flatten() {
-                            match e.file_type() {
-                                Ok(ft) if ft.is_dir() => dirs += 1,
-                                Ok(_) => files += 1,
-                                Err(_) => {}
-                            }
-                        }
-                    }
-                    (files, dirs)
-                });
-                match counted {
-                    Some((files, dirs)) => {
-                        crate::job::OpResult::Success(crate::job::SuccessData::DirectoryCounts {
-                            files,
-                            dirs,
-                        })
-                    }
-                    None => crate::job::OpResult::Failed("not a local directory".to_string()),
+            JobKind::CountDirectoryEntries { location } => match location.path() {
+                Some(path) => {
+                    self.execute_count_entries(path.to_path_buf(), &spec.cancel_token)
+                        .await
                 }
-            }
+                None => crate::job::OpResult::Failed("not a local directory".to_string()),
+            },
             JobKind::ResolveFallbackPath { requested } => {
                 // Blocking `exists()` walk — belongs here, on a worker, precisely
                 // because an unreachable host makes each step cost a full timeout.
@@ -466,16 +448,9 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
 
         // Check if this is an archive location
         match location {
-            Location::Archive { .. } => {
-                // Use archive handler for archive locations
-                match self
-                    .archive_handler
-                    .list_entries(location, cancel_token)
+            Location::Archive { archive_path, .. } => {
+                self.execute_list_archive(location, archive_path, cancel_token)
                     .await
-                {
-                    Ok(entries) => OpResult::Success(SuccessData::DirectoryRead(entries)),
-                    Err(e) => OpResult::Failed(format!("{e:#}")),
-                }
             }
             _ => {
                 // Use regular backend for other locations
@@ -486,6 +461,77 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                     Err(e) => OpResult::Failed(format!("{e:#}")),
                 }
             }
+        }
+    }
+
+    /// List a directory inside an archive, off the async threads: the handlers use
+    /// blocking file calls.
+    ///
+    /// Only the first byte of the archive is under the read limit, which is enough to
+    /// tell a drive that stopped answering. The listing itself is not: it reports
+    /// nothing until it is complete, and a big archive on a slow share takes a while.
+    async fn execute_list_archive(
+        &self,
+        location: &Location,
+        archive_path: &Location,
+        cancel_token: &CancellationToken,
+    ) -> OpResult {
+        use crate::backend::local_read_limit::{bounded, Unanswered};
+        use tokio::io::AsyncReadExt;
+
+        if let Some(file) = archive_path.path() {
+            let first_byte = async { tokio::fs::File::open(file).await?.read(&mut [0u8]).await };
+            match bounded(self.backend.read_timeout(), cancel_token, first_byte).await {
+                // An error is the handler's to report: it knows what it was opening.
+                Ok(_) => {}
+                Err(Unanswered::Cancelled) => return OpResult::Cancelled,
+                Err(timed_out) => {
+                    let shown = file.display();
+                    return OpResult::Failed(format!(
+                        "Failed to read archive {shown}: {timed_out}"
+                    ));
+                }
+            }
+        }
+
+        let handler = Arc::clone(&self.archive_handler);
+        let runtime = tokio::runtime::Handle::current();
+        let (location, token) = (location.clone(), cancel_token.clone());
+        let listing = tokio::task::spawn_blocking(move || {
+            runtime.block_on(handler.list_entries(&location, &token))
+        });
+        match bounded(None, cancel_token, listing).await {
+            Err(_) => OpResult::Cancelled,
+            Ok(Err(e)) => OpResult::Failed(format!("Failed to list the archive: {e}")),
+            Ok(Ok(Ok(entries))) => OpResult::Success(SuccessData::DirectoryRead(entries)),
+            Ok(Ok(Err(e))) => OpResult::Failed(format!("{e:#}")),
+        }
+    }
+
+    /// Count a directory's files and subdirectories; an unreadable one counts as empty.
+    async fn execute_count_entries(
+        &self,
+        path: std::path::PathBuf,
+        cancel_token: &CancellationToken,
+    ) -> OpResult {
+        use crate::backend::local_read_limit::{bounded, Unanswered};
+
+        let counting = tokio::task::spawn_blocking(move || {
+            let (mut files, mut dirs) = (0usize, 0usize);
+            for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                match entry.file_type() {
+                    Ok(ft) if ft.is_dir() => dirs += 1,
+                    Ok(_) => files += 1,
+                    Err(_) => {}
+                }
+            }
+            SuccessData::DirectoryCounts { files, dirs }
+        });
+        match bounded(self.backend.read_timeout(), cancel_token, counting).await {
+            Ok(Ok(counts)) => OpResult::Success(counts),
+            Ok(Err(e)) => OpResult::Failed(e.to_string()),
+            Err(Unanswered::Cancelled) => OpResult::Cancelled,
+            Err(timed_out) => OpResult::Failed(timed_out.to_string()),
         }
     }
 
@@ -2925,9 +2971,8 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         OpResult::Success(SuccessData::None)
     }
 
-    /// Walk the filesystem collecting jump-navigation candidates, level by level,
-    /// so that the result cap never drops a shallow entry in favour of a deep one.
-    /// Yields periodically so other tasks can run; respects cancellation.
+    /// Collect jump-navigation candidates below `root` (see [`walk_jump_candidates`]).
+    /// When the drive stops answering, what was found until then is the result.
     async fn execute_collect_jump_candidates(
         &self,
         root: &str,
@@ -2936,58 +2981,100 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         max_depth: usize,
         cancel: &CancellationToken,
     ) -> OpResult {
-        const IGNORE: &[&str] = &[
-            ".git",
-            ".svn",
-            ".hg",
-            "node_modules",
-            "target",
-            "__pycache__",
-            ".cache",
-            ".tox",
-            "venv",
-            ".venv",
-        ];
-
-        let mut candidates: Vec<(String, bool)> = Vec::new();
-        let mut queue = std::collections::VecDeque::from([(std::path::PathBuf::from(root), 0)]);
-
-        while let Some((dir, depth)) = queue.pop_front() {
-            if cancel.is_cancelled() {
-                return OpResult::Cancelled;
+        let (found_tx, found_rx) = mpsc::unbounded_channel();
+        let root = std::path::PathBuf::from(root);
+        let shown = root.display().to_string();
+        tokio::task::spawn_blocking(move || {
+            walk_jump_candidates(root, include_files, max_results, max_depth, &found_tx)
+        });
+        match gather_jump_candidates(found_rx, self.backend.read_timeout(), cancel).await {
+            Some((candidates, None)) => OpResult::Success(SuccessData::JumpCandidates(candidates)),
+            Some((candidates, Some(timed_out))) => {
+                tracing::warn!(
+                    "Jump candidates below {shown} are incomplete ({} found): {timed_out}",
+                    candidates.len()
+                );
+                OpResult::Success(SuccessData::JumpCandidates(candidates))
             }
-            if candidates.len() >= max_results {
-                break;
-            }
-            if let Ok(read_dir) = std::fs::read_dir(&dir) {
-                for entry in read_dir.flatten() {
-                    if cancel.is_cancelled() {
-                        return OpResult::Cancelled;
-                    }
-                    let path = entry.path();
-                    let name = entry.file_name();
-                    let name_str = name.to_string_lossy();
-                    if IGNORE.iter().any(|ign| name_str == *ign) {
-                        continue;
-                    }
-                    let is_dir = path.is_dir();
-                    if is_dir || include_files {
-                        let p = path.to_string_lossy().into_owned();
-                        candidates.push((p, is_dir));
-                        if candidates.len() >= max_results {
-                            break;
-                        }
-                    }
-                    if is_dir && depth < max_depth {
-                        queue.push_back((path, depth + 1));
-                    }
-                }
-            }
-            // Yield after each directory to keep the event loop responsive
-            tokio::task::yield_now().await;
+            None => OpResult::Cancelled,
         }
+    }
+}
 
-        OpResult::Success(SuccessData::JumpCandidates(candidates))
+/// A path and whether it is a directory.
+type JumpCandidate = (String, bool);
+
+/// Receive a walk's candidates until it ends. `None`: cancelled. A walk that sends
+/// nothing for `limit` is abandoned, and the reason comes with what it had found.
+async fn gather_jump_candidates(
+    mut found: mpsc::UnboundedReceiver<Option<JumpCandidate>>,
+    limit: Option<std::time::Duration>,
+    cancel: &CancellationToken,
+) -> Option<(
+    Vec<JumpCandidate>,
+    Option<crate::backend::local_read_limit::Unanswered>,
+)> {
+    use crate::backend::local_read_limit::{bounded, Unanswered};
+
+    let mut candidates = Vec::new();
+    loop {
+        match bounded(limit, cancel, found.recv()).await {
+            Ok(Some(candidate)) => candidates.extend(candidate),
+            Ok(None) => return Some((candidates, None)),
+            Err(Unanswered::Cancelled) => return None,
+            Err(timed_out) => return Some((candidates, Some(timed_out))),
+        }
+    }
+}
+
+/// Walk the filesystem for jump-navigation candidates, level by level, so that the
+/// result cap never drops a shallow entry in favour of a deep one.
+///
+/// Blocking; runs on its own thread. Sends each candidate as it is found, and `None`
+/// for progress without one. Stops when nobody receives any more.
+fn walk_jump_candidates(
+    root: std::path::PathBuf,
+    include_files: bool,
+    max_results: usize,
+    max_depth: usize,
+    found: &mpsc::UnboundedSender<Option<JumpCandidate>>,
+) {
+    const IGNORE: &[&str] = &[
+        ".git",
+        ".svn",
+        ".hg",
+        "node_modules",
+        "target",
+        "__pycache__",
+        ".cache",
+        ".tox",
+        "venv",
+        ".venv",
+    ];
+
+    let mut count = 0;
+    let mut queue = std::collections::VecDeque::from([(root, 0)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if count >= max_results {
+                return;
+            }
+            let path = entry.path();
+            let ignored = IGNORE.iter().any(|ign| entry.file_name() == *ign);
+            let is_dir = !ignored && path.is_dir();
+            let candidate = (is_dir || (include_files && !ignored))
+                .then(|| (path.to_string_lossy().into_owned(), is_dir));
+            count += usize::from(candidate.is_some());
+            if found.send(candidate).is_err() {
+                return;
+            }
+            if is_dir && depth < max_depth {
+                queue.push_back((path, depth + 1));
+            }
+        }
+        if found.send(None).is_err() {
+            return;
+        }
     }
 }
 
@@ -3218,6 +3305,31 @@ mod tests {
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
         assert_eq!(found, expected);
+    }
+
+    #[tokio::test]
+    async fn a_silent_walk_gives_what_it_found_so_far() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(Some(("/a".to_string(), true))).unwrap();
+        tx.send(None).unwrap();
+
+        // `tx` stays open: the drive never answers again.
+        let limit = Some(std::time::Duration::from_millis(50));
+        let (found, stopped) = gather_jump_candidates(rx, limit, &CancellationToken::new())
+            .await
+            .expect("not cancelled");
+
+        assert_eq!(found, [("/a".to_string(), true)]);
+        assert!(stopped.expect("timed out").to_string().contains("50 ms"));
+        assert!(tx.send(None).is_err(), "the walk is told to stop");
+    }
+
+    #[tokio::test]
+    async fn cancelling_releases_a_silent_walk() {
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(gather_jump_candidates(rx, None, &cancel).await.is_none());
     }
 
     #[tokio::test]

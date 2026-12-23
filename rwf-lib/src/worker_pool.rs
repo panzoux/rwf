@@ -4,10 +4,30 @@
 //! asynchronously on a fixed number of worker threads.
 
 use crate::backend::{ArchiveHandler, FilesystemBackend};
-use crate::job::{JobEvent, JobExecutor, JobSpec};
+use crate::job::{JobEvent, JobExecutor, JobKind, JobSpec};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+/// How long a job that only looks things up may hold a worker. A drive that stopped
+/// answering keeps such a job waiting for up to `DirectoryReadTimeoutMs`; four of them
+/// used to hold every worker, and with them the panes on healthy drives.
+const LOOKUP_HOLD: Duration = Duration::from_millis(500);
+
+/// Jobs that read directory or drive information and change nothing, so any number of
+/// them can wait at once.
+fn is_lookup(kind: &JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::ReadDirectory { .. }
+            | JobKind::CollectJumpCandidates { .. }
+            | JobKind::CountDirectoryEntries { .. }
+            | JobKind::ResolveFallbackPath { .. }
+            | JobKind::ListDrives
+    )
+}
 
 /// Worker pool managing background job execution
 pub struct WorkerPool<B: FilesystemBackend, A: ArchiveHandler> {
@@ -49,7 +69,9 @@ impl<B: FilesystemBackend + 'static, A: ArchiveHandler + 'static> WorkerPool<B, 
                 tracing::debug!("Worker {} started", worker_id);
 
                 // Create a JobExecutor for this worker
-                let executor = JobExecutor::new(backend, archive_handler, event_tx);
+                let executor = Arc::new(JobExecutor::new(backend, archive_handler, event_tx));
+                // Lookups that outlasted `LOOKUP_HOLD` and finish on their own.
+                let mut waiting = JoinSet::new();
 
                 loop {
                     // Lock the receiver and try to get a job
@@ -67,10 +89,21 @@ impl<B: FilesystemBackend + 'static, A: ArchiveHandler + 'static> WorkerPool<B, 
                                 spec.kind
                             );
 
-                            // Execute the job using the executor
-                            executor.execute(spec).await;
+                            if is_lookup(&spec.kind) {
+                                while waiting.try_join_next().is_some() {}
+                                let executor = Arc::clone(&executor);
+                                let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+                                waiting.spawn(async move {
+                                    executor.execute(spec).await;
+                                    drop(done_tx);
+                                });
+                                let _ = tokio::time::timeout(LOOKUP_HOLD, done_rx).await;
+                            } else {
+                                executor.execute(spec).await;
+                            }
                         }
                         None => {
+                            while waiting.join_next().await.is_some() {}
                             tracing::debug!("Worker {} shutting down", worker_id);
                             break;
                         }
@@ -180,7 +213,7 @@ mod tests {
     use crate::job::{JobKind, JobSpec};
     use crate::model::Location;
     use std::path::PathBuf;
-    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
     async fn test_worker_pool_creation() {
@@ -254,6 +287,105 @@ mod tests {
         assert!(
             matches!(event, Some(JobEvent::Completed(id, _) | JobEvent::Failed(id, _)) if id == id2)
         );
+    }
+
+    /// An archive on a drive that never answers: listing it ends only on cancellation.
+    struct UnansweredArchive;
+
+    #[async_trait::async_trait]
+    impl ArchiveHandler for UnansweredArchive {
+        async fn list_entries(
+            &self,
+            _location: &Location,
+            cancel_token: &CancellationToken,
+        ) -> anyhow::Result<Vec<crate::model::FileEntry>> {
+            // Blocks its thread, as the real handlers do. The end is far beyond what the
+            // test waits for, so that a failing test can still finish.
+            for _ in 0..6000 {
+                if cancel_token.is_cancelled() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            anyhow::bail!("Operation cancelled")
+        }
+
+        async fn extract_file(
+            &self,
+            _source: &Location,
+            _dest: &Location,
+            _cancel_token: &CancellationToken,
+        ) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+
+        async fn extract_all(
+            &self,
+            _archive: &Location,
+            _dest: &Location,
+            _cancel_token: &CancellationToken,
+        ) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+
+        async fn create_archive(
+            &self,
+            _sources: &[Location],
+            _dest: &Location,
+            _cancel_token: &CancellationToken,
+        ) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+
+        fn is_archive(&self, _filename: &str) -> bool {
+            true
+        }
+    }
+
+    fn read(location: Location) -> JobSpec {
+        JobSpec::new(JobKind::ReadDirectory { location })
+    }
+
+    /// Restoring tabs on unreachable drives must not hold back the other tabs.
+    #[tokio::test]
+    async fn unanswered_reads_do_not_hold_up_a_healthy_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(LocalFilesystemBackend::new());
+        let mut pool = WorkerPool::new(1, backend, Arc::new(UnansweredArchive));
+
+        let mut stuck = Vec::new();
+        for i in 0..3 {
+            let file = dir.path().join(format!("{i}.zip"));
+            std::fs::write(&file, "x").unwrap();
+            let spec = read(Location::Archive {
+                archive_path: Box::new(Location::Local(file)),
+                inner_path: PathBuf::new(),
+            });
+            stuck.push((spec.id, spec.cancel_token.clone()));
+            pool.submit_job(spec);
+        }
+        let healthy = read(Location::Local(dir.path().to_path_buf()));
+        let healthy_id = healthy.id;
+        pool.submit_job(healthy);
+
+        let finished = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match pool.recv_event().await {
+                    Some(JobEvent::Completed(id, _) | JobEvent::Failed(id, _)) => break id,
+                    Some(_) => {}
+                    None => panic!("pool closed"),
+                }
+            }
+        })
+        .await
+        .expect("the healthy read finishes while the others wait");
+        assert_eq!(finished, healthy_id);
+
+        // Cancelling still reaches a read that no longer holds a worker.
+        for (_, cancel) in &stuck {
+            cancel.cancel();
+        }
+        assert!(pool.shutdown_within(Duration::from_secs(20)).await);
     }
 
     #[tokio::test]

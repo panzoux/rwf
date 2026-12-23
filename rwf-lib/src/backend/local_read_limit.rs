@@ -57,7 +57,7 @@ pub(crate) async fn bounded<F: Future>(
 
 /// How long one step of a directory listing may stay unanswered unless configured
 /// otherwise (`DirectoryReadTimeoutMs`).
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Longest silence a directory listing waits through; `None` = no limit.
 pub(super) struct ReadLimit(pub(super) Option<Duration>);

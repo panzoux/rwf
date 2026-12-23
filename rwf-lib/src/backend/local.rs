@@ -50,6 +50,10 @@ impl Default for LocalFilesystemBackend {
 
 #[async_trait::async_trait]
 impl FilesystemBackend for LocalFilesystemBackend {
+    fn read_timeout(&self) -> Option<Duration> {
+        self.read_limit.0
+    }
+
     async fn read_directory(
         &self,
         location: &Location,
