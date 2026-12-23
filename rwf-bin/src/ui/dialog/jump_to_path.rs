@@ -213,13 +213,7 @@ pub(super) fn render_jump_to_path_dialog(
     let preview_y = area.y + area.height.saturating_sub(5);
     let preview_w = area.width.saturating_sub(2);
     let preview_lines = if !suggestions.is_empty() && clamped_sel < suggestions.len() {
-        let raw = &suggestions[clamped_sel];
-        let text = if raw.len() > 1024 {
-            &raw[..1024]
-        } else {
-            raw.as_str()
-        };
-        chunk_path_preview(text, preview_w, 4)
+        chunk_path_preview(&suggestions[clamped_sel], preview_w, 4)
     } else {
         vec![]
     };

@@ -55,3 +55,17 @@ fn jump_to_path_query_and_selection() {
     }
     snapshot_dialog("jump_to_path_query_selected", &dialog, &state);
 }
+
+/// The preview used to cut paths at byte 1024, which panics inside a Japanese character.
+#[test]
+fn a_very_long_japanese_path_is_previewed_without_panicking() {
+    let state = test_state();
+    let path = format!("/ab/{}", "階層/".repeat(300));
+    assert!(!path.is_char_boundary(1024));
+    for dialog in [
+        Dialog::jump_to_path("/a".to_string(), vec![path.clone()], 3),
+        Dialog::jump_to_file("/a".to_string(), vec![path.clone()], 4),
+    ] {
+        super::render_dialog_to_string(&dialog, &state, 80, 24);
+    }
+}

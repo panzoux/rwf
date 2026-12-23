@@ -1651,6 +1651,13 @@ impl App {
                         &mut self.state,
                         rwf_lib::state::Transition::ChangeJumpDepth { deeper },
                     );
+                    // Key repeat handles several presses before the queue drains, and a
+                    // walk not submitted yet cannot be cancelled: drop it here.
+                    if !result.jobs_to_start.is_empty() {
+                        self.pending_job_submission.retain(|spec| {
+                            !matches!(spec.kind, JobKind::CollectJumpCandidates { .. })
+                        });
+                    }
                     for job_spec in result.jobs_to_start {
                         self.pending_job_submission.push(job_spec);
                     }
@@ -4693,7 +4700,8 @@ mod jump_depth_key_tests {
             assert_eq!(title(&app), format!("{name} [depth {}]", base + 1));
 
             app.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
-            assert_eq!(walk_depths(&app), vec![base + 1, base]);
+            // Neither walk was submitted yet: only the latest is worth running.
+            assert_eq!(walk_depths(&app), vec![base]);
             assert_eq!(title(&app), format!("{name} [depth {base}]"));
         }
     }
