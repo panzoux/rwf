@@ -1298,8 +1298,22 @@ impl AppState {
                                 }
                             }
                         }
+                        crate::job::JobKind::Mkdir { location } => {
+                            // The record, not the job result, says whether it was made.
+                            if let crate::job::OpResult::Success(
+                                crate::job::SuccessData::OperationRecords(records),
+                            ) = result
+                            {
+                                if records.iter().any(|r| r.succeeded) {
+                                    self.put_cursor_on_created(location);
+                                }
+                            }
+                            result_obj.panes_to_refresh.push(PaneRefresh {
+                                tab_id: self.tabs.active_index,
+                                pane: self.ui.active_pane,
+                            });
+                        }
                         crate::job::JobKind::PatternRename { .. }
-                        | crate::job::JobKind::Mkdir { .. }
                         | crate::job::JobKind::CreateFile { .. } => {
                             result_obj.panes_to_refresh.push(PaneRefresh {
                                 tab_id: self.tabs.active_index,
@@ -2183,6 +2197,20 @@ impl AppState {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Ask the active pane — the one about to be refreshed — to land on `created`,
+    /// unless it has since moved off the directory it was created in.
+    fn put_cursor_on_created(&mut self, created: &crate::model::Location) {
+        let side = self.ui.active_pane;
+        let tab = self.current_tab_mut();
+        let pane = match side {
+            crate::model::ActivePane::Left => &mut tab.left_pane,
+            crate::model::ActivePane::Right => &mut tab.right_pane,
+        };
+        if created.parent().as_ref() == Some(&pane.current_location) {
+            pane.pending_cursor_name = created.file_name();
         }
     }
 }

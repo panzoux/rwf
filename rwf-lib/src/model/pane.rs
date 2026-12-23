@@ -137,8 +137,17 @@ impl PaneModel {
         // so an identical read can still have something to show.
         let needs_refill = self.entries.is_empty() && !incoming.is_empty();
         if !changed && !needs_refill {
-            self.pending_cursor_name = None;
-            return false;
+            // A poll may have listed a just-created directory before the refresh
+            // that was to put the cursor on it.
+            let pending = self.pending_cursor_name.take();
+            let Some(pos) =
+                pending.and_then(|name| self.entries.iter().position(|e| e.name == name))
+            else {
+                return false;
+            };
+            self.cursor = pos;
+            self.update_scroll(visible_height, scroll_margin);
+            return true;
         }
 
         // Only a cursor on an entry of the directory just read can be "its file".
