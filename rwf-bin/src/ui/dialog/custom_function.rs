@@ -274,14 +274,13 @@ pub(super) fn render_custom_function_selector(
             .get(&func.name)
             .map(|o| format!(" {:>8}", o.label()))
             .unwrap_or_default();
-        let name_w = item_width.saturating_sub(2 + tag.len());
+        let name_w = item_width.saturating_sub(2 + tag.width());
         let label = if let Some(desc) = &func.description {
-            let desc_w = name_w.saturating_sub(func.name.len() + 3);
+            let desc_w = name_w.saturating_sub(func.name.width() + 3);
             if desc_w > 4 {
-                format!(
-                    "{:<name_w$}",
-                    format!("{}  {}", func.name, smart_truncate(desc, desc_w, "…")),
-                    name_w = name_w
+                pad_to_width(
+                    &format!("{}  {}", func.name, smart_truncate(desc, desc_w, "…")),
+                    name_w,
                 )
             } else {
                 smart_truncate(&func.name, name_w, "…")
@@ -297,7 +296,7 @@ pub(super) fn render_custom_function_selector(
         let tag_style = if fi == clamped_sel { style } else { hint_style };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {:<name_w$}", label, name_w = name_w), style),
+                Span::styled(format!(" {}", pad_to_width(&label, name_w)), style),
                 Span::styled(tag, tag_style),
             ]))
             .style(style),
@@ -396,5 +395,88 @@ mod tests {
             );
         }
         assert_eq!(dialog.filter, "jk");
+    }
+
+    /// Japanese names and descriptions must not push the right-hand
+    /// built-in / user tag column around.
+    #[test]
+    fn selector_tag_column_stays_aligned_with_japanese_text() {
+        use ratatui::{backend::TestBackend, Terminal};
+        use rwf_lib::custom_function::CustomFunction;
+        use rwf_lib::model::config_origin::ConfigOrigin;
+
+        let functions: Vec<CustomFunction> = [
+            ("Open editor", "Open the file in an editor"),
+            ("Edit", "選択したファイルをエディタで開く"),
+            (
+                "圧縮する",
+                "選択したファイルをまとめて圧縮して日付の付いた名前にする",
+            ),
+        ]
+        .iter()
+        .map(|(name, description)| {
+            serde_json::from_value(serde_json::json!({
+                "Name": name,
+                "Command": "x",
+                "Description": description,
+            }))
+            .expect("custom function")
+        })
+        .collect();
+        let origins = functions
+            .iter()
+            .map(|f| (f.name.clone(), ConfigOrigin::User))
+            .collect();
+
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_custom_function_selector(frame, area, &functions, &origins, 0, "")
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        let tag_columns: Vec<u16> = (0..functions.len() as u16)
+            .map(|y| {
+                (0..buf.area.width - 3)
+                    .find(|&x| {
+                        "user"
+                            .chars()
+                            .zip(x..)
+                            .all(|(c, x)| buf[(x, y)].symbol() == c.to_string())
+                    })
+                    .expect("tag on the row")
+            })
+            .collect();
+        assert!(
+            tag_columns.iter().all(|&x| x == tag_columns[0]),
+            "tag column x per row: {tag_columns:?}"
+        );
+    }
+
+    /// A Japanese name is measured in columns (8), not bytes (12), so the
+    /// description beside it is not cut short while there is still room.
+    #[test]
+    fn selector_japanese_name_does_not_shorten_the_description() {
+        use ratatui::{backend::TestBackend, Terminal};
+        use rwf_lib::custom_function::CustomFunction;
+
+        let functions: Vec<CustomFunction> = vec![serde_json::from_value(serde_json::json!({
+            "Name": "圧縮する",
+            "Command": "x",
+            "Description": "abcdefghijklmnopqrstuvwxy",
+        }))
+        .expect("custom function")];
+
+        let mut terminal = Terminal::new(TestBackend::new(44, 4)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_custom_function_selector(frame, area, &functions, &Default::default(), 0, "")
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        let row: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row.contains("abcdefghijklmnopqrstuvwxy"), "row: {row}");
     }
 }

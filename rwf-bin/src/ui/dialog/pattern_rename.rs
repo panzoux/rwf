@@ -12,6 +12,7 @@ use ratatui::{
 };
 
 use crate::ui::smart_truncate;
+use crate::ui::unicode_utils::slice_columns;
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::PatternRenameContent;
@@ -352,45 +353,26 @@ pub(super) fn render_pattern_rename_dialog(
         }
         let changed = original != renamed;
         let indicator = if changed { "√" } else { "╴" };
-        // Horizontal scroll applied to content only; indicator and ║ stay fixed
+        // Horizontal scroll applied to content only; indicator and ║ stay fixed.
+        // Scroll and column widths are both in display columns, not characters.
         let line = match preview_mode {
             0 => {
                 // Side-by-side: scroll both columns independently, separator stays put
-                let orig: String = original
-                    .chars()
-                    .skip(preview_horizontal_scroll)
-                    .take(col_w)
-                    .collect();
-                let new_name: String = renamed
-                    .chars()
-                    .skip(preview_horizontal_scroll)
-                    .take(col_w)
-                    .collect();
                 format!(
-                    "{} {:<col_w$} ║ {}",
+                    "{} {} ║ {}",
                     indicator,
-                    orig,
-                    new_name,
-                    col_w = col_w
+                    slice_columns(original, preview_horizontal_scroll, col_w),
+                    slice_columns(renamed, preview_horizontal_scroll, col_w)
                 )
             }
-            1 => {
+            mode => {
                 let content_w = area.width.saturating_sub(2) as usize;
-                let scrolled: String = renamed
-                    .chars()
-                    .skip(preview_horizontal_scroll)
-                    .take(content_w)
-                    .collect();
-                format!("{} {}", indicator, scrolled)
-            }
-            _ => {
-                let content_w = area.width.saturating_sub(2) as usize;
-                let scrolled: String = original
-                    .chars()
-                    .skip(preview_horizontal_scroll)
-                    .take(content_w)
-                    .collect();
-                format!("{} {}", indicator, scrolled)
+                let name = if mode == 1 { renamed } else { original };
+                format!(
+                    "{} {}",
+                    indicator,
+                    slice_columns(name, preview_horizontal_scroll, content_w)
+                )
             }
         };
         let row_style = if changed {
@@ -422,5 +404,56 @@ pub(super) fn render_pattern_rename_dialog(
             Paragraph::new(smart_truncate(&status, w.saturating_sub(1), "…")).style(hint),
             Rect::new(area.x, status_y, area.width, 1),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    /// Buffer x of every `║`, one entry per screen row that has one.
+    fn separator_columns(preview: &[(String, String)], scroll: usize) -> Vec<Vec<u16>> {
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_pattern_rename_dialog(
+                    frame, area, "", 0, 0, "", 0, 0, false, false, preview, 0, 0, scroll, None, 0,
+                    true,
+                )
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .filter(|&x| buf[(x, y)].symbol() == "║")
+                    .collect::<Vec<u16>>()
+            })
+            .filter(|xs| !xs.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn side_by_side_separator_stays_in_one_column_with_wide_names() {
+        let preview: Vec<(String, String)> = [
+            "report.txt",
+            "日本語のとても長いファイル名です.txt",
+            "a日本.txt",
+            "写真2026.jpg",
+        ]
+        .iter()
+        .map(|n| (n.to_string(), format!("新{n}")))
+        .collect();
+
+        // 40 columns: indicator + space + 17 + " ║ " + 17, so ║ is at x = 20.
+        for scroll in [0, 1, 3, 100] {
+            assert_eq!(
+                separator_columns(&preview, scroll),
+                vec![vec![20u16]; preview.len()],
+                "horizontal scroll {scroll}"
+            );
+        }
     }
 }

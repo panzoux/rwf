@@ -12,6 +12,7 @@ use ratatui::{
 };
 
 use crate::ui::smart_truncate;
+use crate::ui::unicode_utils::pad_to_width;
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::HelpDialog;
@@ -290,9 +291,9 @@ pub(super) fn render_help_dialog(
             .iter()
             .fold((min_cat_w, min_desc_w, min_keys_w), |(mc, md, mk), e| {
                 let kw = if e.keys.is_empty() {
-                    "(unbound)".len()
+                    "(unbound)".width()
                 } else {
-                    e.keys.join(", ").len()
+                    e.keys.join(", ").width()
                 };
                 (
                     mc.max(UnicodeWidthStr::width(e.category.as_str())),
@@ -349,9 +350,9 @@ pub(super) fn render_help_dialog(
         let row_style = if is_unbound { unbound_style } else { base };
 
         let line = Line::from(vec![
-            Span::styled(format!("{:<cat_w$}", cat_s, cat_w = cat_w), row_style),
+            Span::styled(pad_to_width(&cat_s, cat_w), row_style),
             Span::styled("  ", row_style),
-            Span::styled(format!("{:<desc_w$}", desc_s, desc_w = desc_w), row_style),
+            Span::styled(pad_to_width(&desc_s, desc_w), row_style),
             Span::styled("  ", row_style),
             Span::styled(keys_s, row_style),
         ]);
@@ -423,5 +424,54 @@ mod tests {
             );
         }
         assert!(dialog.query.is_empty());
+    }
+
+    /// The key column starts at the same buffer x whether the category and
+    /// description are ASCII or wide characters.
+    #[test]
+    fn key_column_stays_aligned_with_japanese_text() {
+        use ratatui::{backend::TestBackend, Terminal};
+        use rwf_lib::dialog::{HelpEntry, HelpTab};
+
+        let entry = |category: &str, description: &str| HelpEntry {
+            category: category.to_string(),
+            description: description.to_string(),
+            keys: vec!["#".to_string()],
+            action_name: String::new(),
+            tab: HelpTab::NormalMode,
+        };
+        let entries = [
+            entry("Navigation", "Move the cursor up"),
+            entry("移動", "カーソルを上へ移動する"),
+            entry("ファイル操作の分類は長い", &"とても長い説明文".repeat(10)),
+        ];
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_help_dialog(
+                    frame,
+                    area,
+                    area,
+                    &entries,
+                    "",
+                    false,
+                    false,
+                    &HelpTab::NormalMode,
+                    0,
+                    "ja",
+                )
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        let key_columns: Vec<u16> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).filter(move |&x| buf[(x, y)].symbol() == "#"))
+            .collect();
+        assert_eq!(key_columns.len(), entries.len());
+        assert!(
+            key_columns.iter().all(|&x| x == key_columns[0]),
+            "key column x per row: {key_columns:?}"
+        );
     }
 }
