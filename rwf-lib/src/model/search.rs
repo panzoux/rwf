@@ -141,6 +141,78 @@ fn is_compact_dict(data: &[u8]) -> bool {
     data.first() == Some(&0)
 }
 
+/// Open a compact dictionary in rustmigemo without the out-of-bounds reads it makes
+/// at the end of its bit vectors. `None`: the bytes are not a whole dictionary.
+fn open_compact_dict(bytes: &[u8]) -> Option<CompactDictionary> {
+    pad_compact_dict(bytes).map(|padded| CompactDictionary::new(&padded))
+}
+
+/// `bytes` with spare bits at the end of its three bit vectors.
+///
+/// rustmigemo (0.1.7) panics in two places near the end of a bit vector: stepping
+/// down from the last node of a trie (typing on past the last, longest key) reads the
+/// bit after it, and ranking a vector whose length is a multiple of 64 reads the word
+/// after it. The second one hits real dictionaries, C/Migemo 1.8.0's `migemo-dict`
+/// among them. Zeros after a trie describe childless nodes nothing points to, so no
+/// answer changes.
+fn pad_compact_dict(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len() + 32);
+    let mut rest = bytes;
+    // Key trie (1 byte per edge), then value trie (2 bytes per edge).
+    for edge_size in [1, 2] {
+        let edges = take_u32(&mut rest)?;
+        out.extend(edges.to_be_bytes());
+        out.extend(take(&mut rest, (edges as usize).checked_mul(edge_size)?)?);
+        let (bits, words) = take_bit_vector(&mut rest)?;
+        push_bit_vector(&mut out, bits, words, &[false, false]);
+    }
+    // The key-to-value mapping: a 0 per key node followed by a 1 per value. Its nodes
+    // are counted on loading and each needs a bit after its 0, so it gets a whole
+    // spare node, and only at the length that breaks.
+    let (bits, words) = take_bit_vector(&mut rest)?;
+    let spare: &[bool] = if bits % 64 == 0 { &[false, true] } else { &[] };
+    push_bit_vector(&mut out, bits, words, spare);
+    let value_ids = take_u32(&mut rest)?;
+    out.extend(value_ids.to_be_bytes());
+    out.extend(take(&mut rest, (value_ids as usize).checked_mul(4)?)?);
+    Some(out)
+}
+
+fn take<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+    let (taken, tail) = rest.split_at_checked(len)?;
+    *rest = tail;
+    Some(taken)
+}
+
+fn take_u32(rest: &mut &[u8]) -> Option<u32> {
+    Some(u32::from_be_bytes(take(rest, 4)?.try_into().ok()?))
+}
+
+/// A bit vector's length in bits and its big-endian 64-bit words.
+fn take_bit_vector(rest: &mut &[u8]) -> Option<(u32, Vec<u64>)> {
+    let bits = take_u32(rest)?;
+    let words = take(rest, (bits as usize).div_ceil(64) * 8)?
+        .chunks_exact(8)
+        .map(|word| word.iter().fold(0, |acc, &byte| acc << 8 | u64::from(byte)))
+        .collect();
+    Some((bits, words))
+}
+
+fn push_bit_vector(out: &mut Vec<u8>, bits: u32, mut words: Vec<u64>, spare: &[bool]) {
+    let mut len = bits as usize;
+    for &bit in spare {
+        if len % 64 == 0 {
+            words.push(0);
+        }
+        if bit {
+            words[len / 64] |= 1 << (len % 64);
+        }
+        len += 1;
+    }
+    out.extend((len as u32).to_be_bytes());
+    out.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+}
+
 /// Whether `rustmigemo`'s compact-dictionary builder can encode this key
 /// (ASCII, hiragana, long-vowel mark). The builder prints skipped words to
 /// stdout, which is reserved, so unsupported keys are dropped here first.
@@ -438,9 +510,9 @@ impl SearchModel {
             compact_from_text(dict_path, &dict_data, self.migemo_disk_cache.as_deref())?.to_vec()
         };
 
-        self.migemo_engine = Some(MigemoEngine::Builtin(Box::new(CompactDictionary::new(
-            &compact,
-        ))));
+        let dict = open_compact_dict(&compact)
+            .ok_or_else(|| format!("Migemo dictionary {dict_path:?} is truncated or damaged"))?;
+        self.migemo_engine = Some(MigemoEngine::Builtin(Box::new(dict)));
         self.migemo_dict_path = Some(dict_path.to_string_lossy().to_string());
         // Clear cache when dictionary changes
         self.migemo_cache.borrow_mut().clear();
@@ -1017,6 +1089,89 @@ mod migemo_dict_tests {
             let re = Regex::new(&pattern).unwrap();
             assert!(re.is_match("日本"), "{path:?}: {pattern}");
         }
+    }
+
+    /// Every key of `dict`, alone and with one more character, must give a pattern
+    /// instead of panicking inside rustmigemo.
+    fn query_every_key(dict: &CompactDictionary, keys: &[String]) {
+        for key in keys {
+            for tail in ["", "あ", "ん", "a"] {
+                migemo_query(format!("{key}{tail}"), dict, &RegexOperator::Default);
+            }
+        }
+    }
+
+    /// rustmigemo reads past the end of its bit vectors at the last node of a trie,
+    /// and at any vector whose length is a multiple of 64 bits. Growing a dictionary
+    /// key by key walks through all those lengths.
+    #[test]
+    fn small_dictionaries_answer_every_key_without_panicking() {
+        let kana: Vec<char> = ('\u{3041}'..='\u{3096}').collect();
+        for words in 1..=70usize {
+            let keys: Vec<String> = (0..words)
+                .map(|i| {
+                    [kana[i % 7], kana[i / 7 + 20], kana[i % 80]]
+                        .iter()
+                        .collect()
+                })
+                .collect();
+            let entries = keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (k.clone(), vec![format!("語{i}"); i % 3 + 1]))
+                .collect();
+            let bytes = compact_dictionary_builder::build(entries);
+            query_every_key(&open_compact_dict(&bytes).unwrap(), &keys);
+        }
+    }
+
+    #[test]
+    fn typing_kensaku_on_a_one_word_dictionary_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NORMAL_DICT_NAME);
+        fs::write(&path, "けんさく\t検索\n").unwrap();
+        let mut search = SearchModel::new();
+        search.load_migemo_dict(&path).unwrap();
+        search.use_migemo = true;
+        for query in [
+            "k", "ke", "ken", "kens", "kensa", "kensak", "kensaku", "kensakua",
+        ] {
+            let pattern = search.get_migemo_regex(query, false).unwrap();
+            let expected = query != "kensakua";
+            assert_eq!(
+                Regex::new(&pattern).unwrap().is_match("検索.txt"),
+                expected,
+                "{query}: {pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_truncated_compact_dictionary_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_compact(dir.path());
+        let bytes = fs::read(&path).unwrap();
+        for len in 1..bytes.len() {
+            fs::write(&path, &bytes[..len]).unwrap();
+            assert!(
+                SearchModel::new().load_migemo_dict(&path).is_err(),
+                "{len} of {} bytes",
+                bytes.len()
+            );
+        }
+    }
+
+    /// The same check against a real dictionary: `RWF_TEST_MIGEMO_DICT=<migemo-dict>`.
+    #[test]
+    #[ignore = "needs a real migemo-dict (RWF_TEST_MIGEMO_DICT)"]
+    fn real_dictionary_answers_its_longest_keys_without_panicking() {
+        let path = std::env::var("RWF_TEST_MIGEMO_DICT").expect("RWF_TEST_MIGEMO_DICT");
+        let entries = parse_text_dict(&fs::read(path).unwrap()).unwrap();
+        let mut keys: Vec<String> = entries.keys().cloned().collect();
+        keys.sort_by_key(|k| std::cmp::Reverse(k.chars().count()));
+        keys.truncate(300);
+        let bytes = compact_dictionary_builder::build(entries);
+        query_every_key(&open_compact_dict(&bytes).unwrap(), &keys);
     }
 
     #[test]
