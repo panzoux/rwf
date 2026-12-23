@@ -623,8 +623,8 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             let padding = if suffix_len > 0 { 8 } else { 6 };
             ((max_label as u16 + padding).max(24)).min(screen_width.saturating_sub(2))
         }
-        DialogContent::PatternRename { .. }
-        | DialogContent::HistoryDialog(_)
+        DialogContent::PatternRename { .. } => pattern_rename::dialog_width(screen_width),
+        DialogContent::HistoryDialog(_)
         | DialogContent::JumpToPath(_)
         | DialogContent::JumpToFile(_) => ((screen_width * 80) / 100)
             .max(40)

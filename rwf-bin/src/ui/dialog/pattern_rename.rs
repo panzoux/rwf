@@ -13,14 +13,71 @@ use ratatui::{
 
 use crate::ui::smart_truncate;
 use crate::ui::unicode_utils::slice_columns;
+use unicode_width::UnicodeWidthStr;
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::PatternRenameContent;
 
 use super::DialogAction;
 
+/// Width of the dialog on a screen of `screen_width` columns.
+pub(super) fn dialog_width(screen_width: u16) -> u16 {
+    ((screen_width * 80) / 100)
+        .max(40)
+        .min(screen_width.saturating_sub(2))
+}
+
+/// Columns one file name gets in the preview list, in a dialog interior `width` wide.
+fn name_columns(width: usize, preview_mode: u8) -> usize {
+    match preview_mode {
+        0 => width.saturating_sub(5) / 2, // 2=indicator+space, 3=" ║ "
+        _ => width.saturating_sub(2),
+    }
+}
+
+/// The scroll at which the end of the longest shown name reaches the right edge.
+fn max_horizontal_scroll(
+    preview: &[(String, String)],
+    show_all: bool,
+    preview_mode: u8,
+    name_columns: usize,
+) -> usize {
+    preview
+        .iter()
+        .filter(|(original, renamed)| show_all || original != renamed)
+        .map(|(original, renamed)| match preview_mode {
+            0 => original.width().max(renamed.width()),
+            1 => renamed.width(),
+            _ => original.width(),
+        })
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(name_columns)
+}
+
+/// First text column to show, and the cursor's column in the box, all in display
+/// columns: `scroll` moved as little as needed to keep the cursor in a box `width` wide.
+fn textbox_view(text: &str, cursor: usize, scroll: usize, width: usize) -> (usize, usize) {
+    let before: String = text.chars().take(cursor).collect();
+    let cursor_col = before.width();
+    // The cursor may stand one column past the end of the text.
+    let last_useful = (text.width() + 1).saturating_sub(width);
+    let scroll = scroll
+        .min(last_useful)
+        .min(cursor_col)
+        .max((cursor_col + 1).saturating_sub(width));
+    (scroll, cursor_col - scroll)
+}
+
 /// Handle key input: Find/Replace textboxes + Alt+R/S flag toggles + preview scroll.
 pub(super) fn handle_input(dialog: &mut PatternRenameContent, key: KeyEvent) -> DialogAction {
+    let screen_width = crossterm::terminal::size().map_or(80, |(w, _)| w);
+    let interior = dialog_width(screen_width).saturating_sub(2) as usize;
+    handle_input_in(dialog, key, interior)
+}
+
+/// [`handle_input`] for a dialog interior `width` columns wide.
+fn handle_input_in(dialog: &mut PatternRenameContent, key: KeyEvent, width: usize) -> DialogAction {
     let PatternRenameContent {
         find,
         find_cursor_pos,
@@ -134,27 +191,20 @@ pub(super) fn handle_input(dialog: &mut PatternRenameContent, key: KeyEvent) -> 
 
     // When filelist (2) is focused: Left/Right scroll horizontally, Ctrl+Left/Right jumps
     if *focused_field == 2 {
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Left => {
-                    *preview_horizontal_scroll = 0;
-                }
-                KeyCode::Right => {
-                    *preview_horizontal_scroll = 500;
-                } // clamped at render
-                _ => {}
-            }
-        } else if key.modifiers == KeyModifiers::NONE {
-            match key.code {
-                KeyCode::Left => {
-                    *preview_horizontal_scroll = preview_horizontal_scroll.saturating_sub(1);
-                }
-                KeyCode::Right => {
-                    *preview_horizontal_scroll = preview_horizontal_scroll.saturating_add(1);
-                }
-                _ => {}
-            }
-        }
+        let max = max_horizontal_scroll(
+            preview,
+            *show_all,
+            *preview_mode,
+            name_columns(width, *preview_mode),
+        );
+        let scroll = (*preview_horizontal_scroll).min(max);
+        *preview_horizontal_scroll = match (key.code, key.modifiers) {
+            (KeyCode::Left, KeyModifiers::NONE) => scroll.saturating_sub(1),
+            (KeyCode::Right, KeyModifiers::NONE) => (scroll + 1).min(max),
+            (KeyCode::Left, m) if m.contains(KeyModifiers::CONTROL) => 0,
+            (KeyCode::Right, m) if m.contains(KeyModifiers::CONTROL) => max,
+            _ => scroll,
+        };
         return DialogAction::None;
     }
 
@@ -233,7 +283,8 @@ pub(super) fn render_pattern_rename_dialog(
             Paragraph::new(label.to_string()).style(base),
             Rect::new(area.x, y, label_len, 1),
         );
-        let visible: String = text.chars().skip(scroll).take(tw).collect();
+        let (scroll, cursor_col) = textbox_view(text, cursor, scroll, tw);
+        let visible = slice_columns(text, scroll, tw);
         let input_style = if focused {
             Style::default().fg(Color::Black).bg(Color::Yellow)
         } else {
@@ -244,7 +295,7 @@ pub(super) fn render_pattern_rename_dialog(
             Rect::new(area.x + label_len, y, tw as u16, 1),
         );
         if focused {
-            let cx = area.x + label_len + cursor.saturating_sub(scroll) as u16;
+            let cx = area.x + label_len + cursor_col as u16;
             frame.set_cursor_position((cx.min(area.x + area.width.saturating_sub(1)), y));
         }
     };
@@ -339,7 +390,14 @@ pub(super) fn render_pattern_rename_dialog(
     };
     let max_scroll = filtered.len().saturating_sub(preview_area_h as usize);
     let effective_scroll = preview_scroll.min(max_scroll);
-    let col_w = w.saturating_sub(5) / 2; // 2=indicator+space, 3=" ║ "
+    let col_w = name_columns(w, preview_mode);
+    // The names can get shorter, or the window wider, after the scroll was set.
+    let preview_horizontal_scroll = preview_horizontal_scroll.min(max_horizontal_scroll(
+        preview,
+        show_all,
+        preview_mode,
+        col_w,
+    ));
 
     for (i, (original, renamed)) in filtered
         .iter()
@@ -366,12 +424,11 @@ pub(super) fn render_pattern_rename_dialog(
                 )
             }
             mode => {
-                let content_w = area.width.saturating_sub(2) as usize;
                 let name = if mode == 1 { renamed } else { original };
                 format!(
                     "{} {}",
                     indicator,
-                    slice_columns(name, preview_horizontal_scroll, content_w)
+                    slice_columns(name, preview_horizontal_scroll, col_w)
                 )
             }
         };
@@ -410,6 +467,7 @@ pub(super) fn render_pattern_rename_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyCode;
     use ratatui::{backend::TestBackend, Terminal};
 
     /// Buffer x of every `║`, one entry per screen row that has one.
@@ -455,5 +513,92 @@ mod tests {
                 "horizontal scroll {scroll}"
             );
         }
+    }
+
+    #[test]
+    fn list_scroll_stops_at_the_end_of_the_longest_name_and_comes_back_at_once() {
+        let mut dialog = PatternRenameContent::new();
+        dialog.focused_field = 2;
+        // 10 wide characters = 20 columns, in name columns of (25 - 5) / 2 = 10.
+        dialog.preview = vec![("a.txt".to_string(), "日".repeat(10))];
+        let mut press = |code, modifiers| {
+            handle_input_in(&mut dialog, KeyEvent::new(code, modifiers), 25);
+            dialog.preview_horizontal_scroll
+        };
+
+        assert_eq!(press(KeyCode::Right, KeyModifiers::CONTROL), 10);
+        assert_eq!(press(KeyCode::Right, KeyModifiers::NONE), 10);
+        assert_eq!(press(KeyCode::Left, KeyModifiers::NONE), 9);
+        assert_eq!(press(KeyCode::Left, KeyModifiers::CONTROL), 0);
+    }
+
+    #[test]
+    fn list_does_not_scroll_when_every_name_fits() {
+        let mut dialog = PatternRenameContent::new();
+        dialog.focused_field = 2;
+        dialog.preview = vec![("a.txt".to_string(), "b.txt".to_string())];
+        let key = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
+        handle_input_in(&mut dialog, key, 60);
+        assert_eq!(dialog.preview_horizontal_scroll, 0);
+    }
+
+    /// The screen after typing `text` into Find: its row, and the cursor's column.
+    fn find_row_after_typing(text: &str, width: u16) -> (String, u16) {
+        let mut dialog = PatternRenameContent::new();
+        for c in text.chars() {
+            let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+            handle_input_in(&mut dialog, key, width as usize);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(width, 12)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_pattern_rename_dialog(
+                    frame,
+                    area,
+                    &dialog.find,
+                    dialog.find_cursor_pos,
+                    dialog.find_scroll_pos,
+                    "",
+                    0,
+                    0,
+                    false,
+                    false,
+                    &[],
+                    0,
+                    0,
+                    0,
+                    None,
+                    0,
+                    true,
+                )
+            })
+            .expect("draw");
+        let cursor = terminal.get_cursor_position().expect("cursor");
+        let buf = terminal.backend().buffer();
+        let mut row = String::new();
+        let mut x = 0;
+        while x < width {
+            let symbol = buf[(x, 0)].symbol();
+            row.push_str(symbol);
+            x += symbol.width().max(1) as u16;
+        }
+        (row.trim_end().to_string(), cursor.x)
+    }
+
+    #[test]
+    fn cursor_follows_wide_characters_in_columns() {
+        // The label takes 9 columns; 日本語 takes 6.
+        assert_eq!(
+            find_row_after_typing("日本語", 60),
+            ("Find:    日本語".to_string(), 15)
+        );
+        // 30 wide characters in a box of 60 - 11 = 49 columns: the end stays in view.
+        let (row, cursor) = find_row_after_typing(&format!("{}終", "日".repeat(29)), 60);
+        assert!(row.ends_with('終'), "{row}");
+        assert_eq!(cursor, 9 + 48);
+        // The box is wider than the text: nothing is scrolled away.
+        let (row, _) = find_row_after_typing(&format!("始{}", "日".repeat(22)), 60);
+        assert!(row.starts_with("Find:    始"), "{row}");
     }
 }
