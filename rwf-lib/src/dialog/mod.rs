@@ -2493,6 +2493,34 @@ impl RegisteredFolderManager {
         self.folders.push(folder);
     }
 
+    /// The registered folder that points at the same directory as `path`, whatever
+    /// its name. Compares strings only: asking the filesystem would hang on an
+    /// unreachable drive.
+    pub fn find_by_path(&self, path: &str) -> Option<&RegisteredFolder> {
+        let wanted = self.comparison_key(path);
+        self.folders
+            .iter()
+            .find(|f| self.comparison_key(&f.path) == wanted)
+    }
+
+    /// `path` with variables expanded and trailing separators dropped (a root keeps
+    /// its own). On Windows `/` equals `\` and case is ignored.
+    fn comparison_key(&self, path: &str) -> String {
+        let mut expanded = self.expand_env_vars(path);
+        if cfg!(windows) {
+            expanded = expanded.replace('/', "\\").to_lowercase();
+        }
+        let separator = std::path::MAIN_SEPARATOR;
+        let trimmed = expanded.trim_end_matches(separator);
+        // `/` and `C:\` are nothing, or a drive-relative `C:`, without theirs.
+        let is_root = trimmed.is_empty() || (cfg!(windows) && trimmed.ends_with(':'));
+        if is_root && trimmed.len() < expanded.len() {
+            format!("{trimmed}{separator}")
+        } else {
+            trimmed.to_string()
+        }
+    }
+
     /// Remove a registered folder by index
     pub fn remove(&mut self, index: usize) -> Option<RegisteredFolder> {
         if index < self.folders.len() {

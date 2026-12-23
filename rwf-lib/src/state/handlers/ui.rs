@@ -1006,6 +1006,15 @@ impl AppState {
                 Some(StateUpdateResult::with_job(job_spec))
             }
             Transition::RegisterCurrentFolder { name, path } => {
+                if let Some(existing) = self.registered_folders.find_by_path(path) {
+                    let log = format!(
+                        "[Folder] Already registered as \"{}\" → {}",
+                        existing.name, path
+                    );
+                    let mut result = StateUpdateResult::with_ui_change();
+                    result.task_panel_logs.push(log);
+                    return Some(result);
+                }
                 let folder = crate::dialog::RegisteredFolder::new(name.clone(), path.clone());
                 self.registered_folders.add(folder);
 
