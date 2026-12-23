@@ -11,9 +11,6 @@
 
 ## 未解決
 
-- **2026-12-24 メニュー型カスタム関数が選択ダイアログから開けない（コード読みのみ、実機未再現）** —
-  `handle_dialog_input` が `Enter` を先に `Confirm` にするため、`custom_function::handle_selector_input` の
-  `OpenMenu` に届かない。確定側は `CustomFunctionOutcome::Menu` で何もせず閉じる。8.12 以前から。関連: [8.12](8.12.dogfood_fixes.md)
 - **2026-12-24 ごく小さい migemo 辞書で `rustmigemo` が panic する** — 1〜2 語のテスト辞書で `kensak` まで
   入力すると `bit_vector.rs` で落ちる。実辞書 2 つでは、試した範囲で起きていない。
 - **2026-12-24 ジャンプの収集は止まったドライブで worker を塞ぐ** — `execute_collect_jump_candidates` が
@@ -53,6 +50,11 @@
 
 ## 解決済み
 
+- **2026-12-24 メニュー型カスタム関数が選択ダイアログから開けない** — 解決 2026-12-24（テストで再現）。
+  `handle_dialog_input` が `Enter` を先に `Confirm` にして `OpenMenu` に届いていなかった。選択ダイアログの `Enter` は専用ハンドラに任せる。
+  あわせて、メニュー項目の実行前にメニューと選択ダイアログを閉じるようにした。以前は、項目が開くダイアログ（削除確認など）が
+  代わりに閉じられてメニューが残り、`$I` 付き関数や別メニューを指す項目は何も起きなかった。
+  テスト: `rwf-bin` の `custom_function_selector_menu_tests`。関連: [8.12](8.12.dogfood_fixes.md)
 - **2026-11-28 書庫の仮想フォルダの中からコピー（`c`）できなかった** — 解決 2026-11-28（ブランチ `feat/8.11-7zip-lib`）。
   `JobExecutor::copy_location` が書庫内のコピー元を `ArchiveHandler` の `extract_file` / `extract_all`（ディレクトリ）に回す。
   Redo も同じ経路。テスト: `rwf-bin` の `archive_virtual_folder_tests::copy_out_of_a_virtual_folder`。移動（`m`）は書庫を書き換えるので未対応のまま。

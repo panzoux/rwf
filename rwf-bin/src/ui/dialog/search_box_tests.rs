@@ -228,15 +228,8 @@ fn custom_function_enter_opens_the_menu_of_the_highlighted_match() {
     set_filter(&mut state, "kensaku");
     press(&mut state, KeyCode::End, KeyModifiers::NONE);
 
-    // Called directly: `handle_dialog_input` takes `Enter` itself before this
-    // handler sees it.
-    let DialogContent::CustomFunctionSelector(selector) =
-        &mut state.dialogs.current_mut().expect("dialog").content
-    else {
-        panic!("selector")
-    };
-    let action = super::custom_function::handle_selector_input(
-        selector,
+    let action = handle_dialog_input(
+        state.dialogs.current_mut().expect("dialog"),
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         Some(&state.search),
     );
