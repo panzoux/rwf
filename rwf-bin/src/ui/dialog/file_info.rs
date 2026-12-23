@@ -275,7 +275,8 @@ pub(super) fn render_file_info_dialog(
             continue;
         }
         frame.render_widget(
-            Paragraph::new(format!("{:<col_w$}", lbl, col_w = col_w as usize)).style(label),
+            Paragraph::new(crate::ui::unicode_utils::pad_to_width(lbl, col_w as usize))
+                .style(label),
             Rect::new(area.x + 2, y, col_w, 1),
         );
         frame.render_widget(

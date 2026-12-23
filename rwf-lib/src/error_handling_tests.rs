@@ -345,6 +345,20 @@ mod tests {
         );
     }
 
+    /// Put a tab's pane in the directory being read, waiting for `job`.
+    fn awaiting(
+        state: &mut crate::state::AppState,
+        side: crate::model::ActivePane,
+        job: Option<crate::job::JobId>,
+    ) {
+        let pane = match side {
+            crate::model::ActivePane::Left => &mut state.tabs.tabs[0].left_pane,
+            crate::model::ActivePane::Right => &mut state.tabs.tabs[0].right_pane,
+        };
+        pane.current_location = Location::Local(PathBuf::from("/mnt/share"));
+        pane.active_job_id = job;
+    }
+
     /// A failed `ReadDirectory` must release the pane's `active_job_id`, not just
     /// its `is_loading` flag. The failure arm cleared only the latter, so the
     /// diagnostic bundle for the dead-share report showed the pane as
@@ -361,7 +375,11 @@ mod tests {
         .with_requesting_pane(tab_id, crate::model::ActivePane::Right);
         let job_id = state.jobs.enqueue(job_spec.clone());
         state.tabs.tabs[0].right_pane.is_loading = true;
-        state.tabs.tabs[0].right_pane.active_job_id = Some(job_spec.id);
+        awaiting(
+            &mut state,
+            crate::model::ActivePane::Right,
+            Some(job_spec.id),
+        );
         state.jobs.start_job(job_spec);
 
         update_state(
@@ -395,6 +413,11 @@ mod tests {
         })
         .with_requesting_pane(tab_id, crate::model::ActivePane::Right);
         let job_id = state.jobs.enqueue(job_spec.clone());
+        awaiting(
+            &mut state,
+            crate::model::ActivePane::Right,
+            Some(job_spec.id),
+        );
         state.jobs.start_job(job_spec);
 
         let result = update_state(
@@ -445,6 +468,7 @@ mod tests {
             .pending_read_failures
             .insert(fallback.id, "network name not resolved".to_string());
         state.jobs.start_job(fallback);
+        awaiting(&mut state, crate::model::ActivePane::Right, None);
 
         update_state(
             &mut state,
@@ -491,6 +515,7 @@ mod tests {
         .with_requesting_pane(tab_id, crate::model::ActivePane::Left)
         .with_origin(origin);
         let read_id = state.jobs.enqueue(read.clone());
+        awaiting(&mut state, crate::model::ActivePane::Left, Some(read.id));
         state.jobs.start_job(read);
         let failed = update_state(
             &mut state,

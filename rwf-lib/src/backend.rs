@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 pub mod archive;
 pub mod local;
+pub(crate) mod local_read_limit;
 pub mod trash;
 
 #[cfg(test)]

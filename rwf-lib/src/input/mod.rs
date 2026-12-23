@@ -370,46 +370,42 @@ pub fn action_to_transitions(state: &AppState, action: &Action) -> Vec<Transitio
             direction: crate::state::HistoryDirection::Forward,
         }],
         Action::ShowHistoryDialog => {
-            let active_pane = state.ui.active_pane;
-            let tab_index = state.tabs.active_index;
-            let tab = state.current_tab();
-
-            let build_entries =
-                |pane: crate::model::ui::ActivePane| -> (Vec<crate::model::Location>, usize) {
-                    let (stack, _) = tab.history.stack_and_pos(pane);
-                    let current_loc = match pane {
-                        crate::model::ui::ActivePane::Left => {
-                            tab.left_pane.current_location.clone()
+            // Every tab's history is copied now; the dialog switches between them.
+            let tabs = state
+                .tabs
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let pane = |side, current: &crate::model::Location| {
+                        let mut entries = tab.history.stack_and_pos(side).0.to_vec();
+                        if entries.last() != Some(current) {
+                            entries.push(current.clone());
                         }
-                        crate::model::ui::ActivePane::Right => {
-                            tab.right_pane.current_location.clone()
+                        crate::dialog::HistoryPane {
+                            current_pos: entries.len().saturating_sub(1),
+                            entries,
                         }
                     };
-                    let mut entries = stack.to_vec();
-                    if entries.last() != Some(&current_loc) {
-                        entries.push(current_loc);
+                    crate::dialog::HistoryTab {
+                        left: pane(
+                            crate::model::ui::ActivePane::Left,
+                            &tab.left_pane.current_location,
+                        ),
+                        right: pane(
+                            crate::model::ui::ActivePane::Right,
+                            &tab.right_pane.current_location,
+                        ),
                     }
-                    let pos = entries.len().saturating_sub(1);
-                    (entries, pos)
-                };
+                })
+                .collect();
 
-            let (left_entries, left_pos) = build_entries(crate::model::ui::ActivePane::Left);
-            let (right_entries, right_pos) = build_entries(crate::model::ui::ActivePane::Right);
-
-            if left_entries.is_empty() && right_entries.is_empty() {
-                vec![]
-            } else {
-                vec![Transition::ShowDialog {
-                    dialog: crate::dialog::Dialog::history_dialog(
-                        tab_index,
-                        active_pane,
-                        left_entries,
-                        left_pos,
-                        right_entries,
-                        right_pos,
-                    ),
-                }]
-            }
+            vec![Transition::ShowDialog {
+                dialog: crate::dialog::Dialog::history_dialog(
+                    tabs,
+                    state.tabs.active_index,
+                    state.ui.active_pane,
+                ),
+            }]
         }
         Action::ToggleMark => {
             if let Some(entry) = state.active_pane().current_entry() {
@@ -1631,6 +1627,9 @@ mod jump_to_path_tests;
 
 #[cfg(test)]
 mod jump_to_file_tests;
+
+#[cfg(test)]
+mod jump_depth_tests;
 
 #[cfg(test)]
 mod sorting_tests;

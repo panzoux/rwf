@@ -309,30 +309,10 @@ impl AppState {
                                 Transition::SetFileMask { pane, mask },
                             ));
                         }
-                        crate::dialog::DialogContent::DriveSelection(
-                            crate::dialog::DriveSelectionDialog {
-                                drives,
-                                selected_index,
-                                filter,
-                                ..
-                            },
-                        ) => {
-                            let lower = filter.to_lowercase();
-                            let filtered: Vec<&crate::model::drive::DriveInfo> =
-                                if filter.is_empty() {
-                                    drives.iter().collect()
-                                } else {
-                                    drives
-                                        .iter()
-                                        .filter(|d| {
-                                            d.display_label().to_lowercase().contains(&lower)
-                                                || d.path.to_lowercase().contains(&lower)
-                                        })
-                                        .collect()
-                                };
-                            if let Some(drive) = filtered.get(*selected_index) {
+                        crate::dialog::DialogContent::DriveSelection(d) => {
+                            if let Some(index) = d.selected_drive(&self.search) {
                                 let location = crate::model::Location::Local(
-                                    std::path::PathBuf::from(&drive.path),
+                                    std::path::PathBuf::from(&d.drives[index].path),
                                 );
                                 let pane = self.ui.active_pane;
                                 self.dialogs.pop();
@@ -342,24 +322,15 @@ impl AppState {
                                 ));
                             }
                         }
-                        crate::dialog::DialogContent::RegisteredFolderSelector(
-                            crate::dialog::RegisteredFolderSelectorContent {
-                                selected_index, ..
-                            },
-                        ) => {
-                            let folder_index = *selected_index;
-                            if self.active_pane().marking.count() > 0 {
+                        crate::dialog::DialogContent::RegisteredFolderSelector(d) => {
+                            if let Some(folder_index) = d.selected_folder(&self.search) {
+                                let transition = if self.active_pane().marking.count() > 0 {
+                                    Transition::MoveToRegisteredFolder { folder_index }
+                                } else {
+                                    Transition::NavigateToRegisteredFolder { folder_index }
+                                };
                                 self.dialogs.pop();
-                                return Some(update_state(
-                                    self,
-                                    Transition::MoveToRegisteredFolder { folder_index },
-                                ));
-                            } else {
-                                self.dialogs.pop();
-                                return Some(update_state(
-                                    self,
-                                    Transition::NavigateToRegisteredFolder { folder_index },
-                                ));
+                                return Some(update_state(self, transition));
                             }
                         }
                         _ => {}
@@ -960,7 +931,11 @@ impl AppState {
                         max_depth: self.config.jump_nav.jump_path_max_depth,
                     });
                 let job_id = job_spec.id;
-                let mut dialog = crate::dialog::Dialog::jump_to_path(root, fast_candidates);
+                let mut dialog = crate::dialog::Dialog::jump_to_path(
+                    root,
+                    fast_candidates,
+                    self.config.jump_nav.jump_path_max_depth,
+                );
                 if let crate::dialog::DialogContent::JumpToPath(crate::dialog::JumpToPathDialog {
                     loading_job_id,
                     ..
@@ -992,20 +967,68 @@ impl AppState {
                     .filter(|e| e.is_dir && e.name != "..")
                     .map(|e| e.location.display_path())
                     .collect();
-                let mut dialog = crate::dialog::Dialog::jump_to_file(root, fast_candidates);
+                let mut dialog = crate::dialog::Dialog::jump_to_file(
+                    root,
+                    fast_candidates,
+                    self.config.jump_nav.jump_file_max_depth,
+                );
                 if let crate::dialog::DialogContent::JumpToFile(crate::dialog::JumpToFileDialog {
                     loading_job_id,
                     dir_paths,
+                    base_dir_paths,
                     ..
                 }) = &mut dialog.content
                 {
                     *loading_job_id = Some(job_id);
+                    *base_dir_paths = fast_dirs.clone();
                     *dir_paths = fast_dirs;
                 }
                 self.dialogs.push(dialog);
                 Some(StateUpdateResult::with_job(job_spec))
             }
+            Transition::ChangeJumpDepth { deeper } => {
+                let walk = self
+                    .dialogs
+                    .current_mut()
+                    .and_then(|dialog| dialog.step_jump_depth(*deeper));
+                let Some(walk) = walk else {
+                    return Some(StateUpdateResult::none());
+                };
+                let nav = &self.config.jump_nav;
+                let configured_cap = if walk.include_files {
+                    nav.jump_file_max_results
+                } else {
+                    nav.jump_path_max_results
+                };
+                let job_spec =
+                    crate::job::JobSpec::new(crate::job::JobKind::CollectJumpCandidates {
+                        root: walk.root,
+                        include_files: walk.include_files,
+                        max_results: walk.depth.result_cap(configured_cap),
+                        max_depth: walk.depth.depth,
+                    });
+                if let Some(dialog) = self.dialogs.current_mut() {
+                    dialog.set_jump_loading_job(job_spec.id);
+                }
+                let mut result = StateUpdateResult::with_job(job_spec);
+                result.ui_changed = true;
+                if let Some(previous) = walk.previous_job_id {
+                    if self.jobs.request_cancel(previous) {
+                        result.jobs_to_cancel.push(previous);
+                    }
+                }
+                Some(result)
+            }
             Transition::RegisterCurrentFolder { name, path } => {
+                if let Some(existing) = self.registered_folders.find_by_path(path) {
+                    let log = format!(
+                        "[Folder] Already registered as \"{}\" → {}",
+                        existing.name, path
+                    );
+                    let mut result = StateUpdateResult::with_ui_change();
+                    result.task_panel_logs.push(log);
+                    return Some(result);
+                }
                 let folder = crate::dialog::RegisteredFolder::new(name.clone(), path.clone());
                 self.registered_folders.add(folder);
 

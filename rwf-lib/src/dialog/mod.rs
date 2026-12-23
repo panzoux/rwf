@@ -70,11 +70,13 @@ pub use file_conflict::FileConflictDialog;
 pub use file_info::FileInfoDialog;
 pub use file_mask::FileMaskDialog;
 pub use help::HelpDialog;
-pub use history_dialog::HistoryDialogContent;
+pub use history_dialog::{
+    HistoryDialogContent, HistoryPane, HistoryRow, HistoryTab, HistoryTarget,
+};
 pub use input::{validate_new_entry_name, InputDialog};
 pub use job_manager::JobManagerContent;
 pub use jump_to_file::JumpToFileDialog;
-pub use jump_to_path::JumpToPathDialog;
+pub use jump_to_path::{JumpDepth, JumpToPathDialog};
 pub use multiline_input::MultiLineInputDialog;
 pub use open_with_picker::OpenWithPickerDialog;
 pub use operation_report::OperationReportDialogContent;
@@ -841,44 +843,85 @@ impl Dialog {
         }
     }
 
+    /// Move the search depth of a jump dialog by one level.
+    ///
+    /// Returns `None` for other dialogs and at either end. Otherwise the title is
+    /// updated and the returned walk parameters are for the caller to start.
+    pub fn step_jump_depth(&mut self, deeper: bool) -> Option<JumpWalk> {
+        let (name, root, include_files, depth, loading_job_id) = match &mut self.content {
+            DialogContent::JumpToPath(d) => (
+                "Jump to Directory",
+                &d.search_root,
+                false,
+                &mut d.depth,
+                d.loading_job_id,
+            ),
+            DialogContent::JumpToFile(d) => (
+                "Jump to File",
+                &d.search_root,
+                true,
+                &mut d.depth,
+                d.loading_job_id,
+            ),
+            _ => return None,
+        };
+        if !depth.step(deeper) {
+            return None;
+        }
+        let walk = JumpWalk {
+            root: root.clone(),
+            include_files,
+            depth: *depth,
+            previous_job_id: loading_job_id,
+        };
+        self.title = jump_title(name, walk.depth.depth);
+        Some(walk)
+    }
+
+    /// Record which job's results the jump dialog is now waiting for.
+    pub fn set_jump_loading_job(&mut self, job_id: JobId) {
+        match &mut self.content {
+            DialogContent::JumpToPath(d) => d.loading_job_id = Some(job_id),
+            DialogContent::JumpToFile(d) => d.loading_job_id = Some(job_id),
+            _ => {}
+        }
+    }
+
     /// Create a Jump to Directory dialog with pre-fetched candidates
-    pub fn jump_to_path(search_root: String, candidates: Vec<String>) -> Self {
+    pub fn jump_to_path(search_root: String, candidates: Vec<String>, depth: usize) -> Self {
         Self {
-            title: "Jump to Directory".to_string(),
-            content: DialogContent::JumpToPath(JumpToPathDialog::new(search_root, candidates)),
+            title: jump_title("Jump to Directory", depth),
+            content: DialogContent::JumpToPath(JumpToPathDialog::new(
+                search_root,
+                candidates,
+                depth,
+            )),
         }
     }
 
     /// Create a Jump to File dialog with pre-fetched candidates (files + dirs)
-    pub fn jump_to_file(search_root: String, candidates: Vec<String>) -> Self {
+    pub fn jump_to_file(search_root: String, candidates: Vec<String>, depth: usize) -> Self {
         Self {
-            title: "Jump to File".to_string(),
-            content: DialogContent::JumpToFile(JumpToFileDialog::new(search_root, candidates)),
+            title: jump_title("Jump to File", depth),
+            content: DialogContent::JumpToFile(JumpToFileDialog::new(
+                search_root,
+                candidates,
+                depth,
+            )),
         }
     }
 
-    /// Create a navigation history dialog showing both panes
+    /// Create a navigation history dialog, showing the active pane of the
+    /// current tab first
     pub fn history_dialog(
-        tab_index: usize,
+        tabs: Vec<HistoryTab>,
+        current_tab: usize,
         active_pane: crate::model::ui::ActivePane,
-        left_entries: Vec<Location>,
-        left_current_pos: usize,
-        right_entries: Vec<Location>,
-        right_current_pos: usize,
     ) -> Self {
-        let pane_label = match active_pane {
-            crate::model::ui::ActivePane::Left => "Left",
-            crate::model::ui::ActivePane::Right => "Right",
-        };
+        let content = HistoryDialogContent::new(tabs, current_tab, active_pane);
         Self {
-            title: format!("History [Tab {} | {}]", tab_index + 1, pane_label),
-            content: DialogContent::HistoryDialog(HistoryDialogContent::new(
-                left_entries,
-                right_entries,
-                left_current_pos,
-                right_current_pos,
-                active_pane,
-            )),
+            title: content.title(),
+            content: DialogContent::HistoryDialog(content),
         }
     }
 
@@ -1135,6 +1178,14 @@ impl Dialog {
     }
 }
 
+/// The entry of a filtered list that `selected_index` points at, kept inside the
+/// list when the index is past its end.
+fn highlighted(filtered: &[usize], selected_index: usize) -> Option<usize> {
+    filtered
+        .get(selected_index.min(filtered.len().saturating_sub(1)))
+        .copied()
+}
+
 impl DialogContent {
     /// Check if this dialog requires user input
     pub fn requires_input(&self) -> bool {
@@ -1253,6 +1304,14 @@ impl DialogContent {
             }
             DialogContent::DriveSelection(DriveSelectionDialog { filter, .. }) => {
                 *filter = new_filter;
+            }
+            DialogContent::HistoryDialog(HistoryDialogContent {
+                filter,
+                selected_index,
+                ..
+            }) => {
+                *filter = new_filter;
+                *selected_index = 0;
             }
             _ => {}
         }
@@ -2075,6 +2134,20 @@ impl DialogContent {
     }
 }
 
+/// The disk walk a jump dialog needs after its depth changed.
+#[derive(Debug, Clone)]
+pub struct JumpWalk {
+    pub root: String,
+    pub include_files: bool,
+    pub depth: JumpDepth,
+    /// Walk still running for the old depth, to be cancelled
+    pub previous_job_id: Option<JobId>,
+}
+
+fn jump_title(name: &str, depth: usize) -> String {
+    format!("{name} [depth {depth}]")
+}
+
 /// AND-filter paths: all whitespace-split tokens must appear as case-insensitive substrings.
 pub fn filter_jump_to_path_suggestions(candidates: &[String], query: &str) -> Vec<String> {
     let tokens: Vec<String> = query
@@ -2491,6 +2564,34 @@ impl RegisteredFolderManager {
     /// Add a new registered folder
     pub fn add(&mut self, folder: RegisteredFolder) {
         self.folders.push(folder);
+    }
+
+    /// The registered folder that points at the same directory as `path`, whatever
+    /// its name. Compares strings only: asking the filesystem would hang on an
+    /// unreachable drive.
+    pub fn find_by_path(&self, path: &str) -> Option<&RegisteredFolder> {
+        let wanted = self.comparison_key(path);
+        self.folders
+            .iter()
+            .find(|f| self.comparison_key(&f.path) == wanted)
+    }
+
+    /// `path` with variables expanded and trailing separators dropped (a root keeps
+    /// its own). On Windows `/` equals `\` and case is ignored.
+    fn comparison_key(&self, path: &str) -> String {
+        let mut expanded = self.expand_env_vars(path);
+        if cfg!(windows) {
+            expanded = expanded.replace('/', "\\").to_lowercase();
+        }
+        let separator = std::path::MAIN_SEPARATOR;
+        let trimmed = expanded.trim_end_matches(separator);
+        // `/` and `C:\` are nothing, or a drive-relative `C:`, without theirs.
+        let is_root = trimmed.is_empty() || (cfg!(windows) && trimmed.ends_with(':'));
+        if is_root && trimmed.len() < expanded.len() {
+            format!("{trimmed}{separator}")
+        } else {
+            trimmed.to_string()
+        }
     }
 
     /// Remove a registered folder by index

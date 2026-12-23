@@ -85,7 +85,9 @@ impl App {
         _cwd_flag: bool,
         key_bindings: KeyBindings,
     ) -> Self {
-        let backend = Arc::new(LocalFilesystemBackend::new());
+        let backend = Arc::new(
+            LocalFilesystemBackend::new().with_read_timeout(state.config.directory_read_timeout()),
+        );
         // Only records the configured path: 7-Zip is loaded on a worker the first
         // time an archive job needs it.
         let archive_handler = Arc::new(MultiFormatArchiveHandler::with_sevenzip_library(
@@ -1638,6 +1640,24 @@ impl App {
                         &mut self.state,
                         rwf_lib::state::Transition::CycleFileInfoHeaderEncoding,
                     );
+                    for job_spec in result.jobs_to_start {
+                        self.pending_job_submission.push(job_spec);
+                    }
+                    return true;
+                }
+                crate::ui::dialog::DialogAction::ChangeJumpDepth { deeper } => {
+                    // Dialog stays open while the new walk runs.
+                    let result = rwf_lib::state::update_state(
+                        &mut self.state,
+                        rwf_lib::state::Transition::ChangeJumpDepth { deeper },
+                    );
+                    // Key repeat handles several presses before the queue drains, and a
+                    // walk not submitted yet cannot be cancelled: drop it here.
+                    if !result.jobs_to_start.is_empty() {
+                        self.pending_job_submission.retain(|spec| {
+                            !matches!(spec.kind, JobKind::CollectJumpCandidates { .. })
+                        });
+                    }
                     for job_spec in result.jobs_to_start {
                         self.pending_job_submission.push(job_spec);
                     }
@@ -3503,6 +3523,7 @@ mod leap_investigation {
     /// main loop does each tick.
     async fn flush_jobs(app: &mut App) {
         let jobs: Vec<JobSpec> = app.pending_job_submission.drain(..).collect();
+        let mut submitted = Vec::new();
         for job_spec in jobs {
             // Mirrors the drain's main-thread interception. Without it this helper
             // would hand `SetClipboard` to the pool — the very bug it should catch.
@@ -3511,18 +3532,22 @@ mod leap_investigation {
                 app.run_clipboard_job(&text);
                 continue;
             }
+            submitted.push(job_spec.id);
             app.state.jobs.start_job(job_spec.clone());
             if let Some(pool) = app.worker_pool.as_ref() {
                 pool.submit_job(job_spec);
             }
         }
+        // A job reports `Started` before it completes, so waiting for the first
+        // event is not enough: wait until none of the submitted jobs is active.
         for _ in 0..200 {
-            let got_event = if let Some(pool) = app.worker_pool.as_mut() {
-                !rwf_lib::process_pending_events(pool, &mut app.state).is_empty()
-            } else {
-                false
-            };
-            if got_event {
+            if let Some(pool) = app.worker_pool.as_mut() {
+                rwf_lib::process_pending_events(pool, &mut app.state);
+            }
+            if !submitted
+                .iter()
+                .any(|id| app.state.jobs.active.contains_key(id))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -4618,6 +4643,120 @@ mod operation_report_navigation_tests {
             }
             other => panic!("expected DialogContent::OperationReportView, got {other:?}"),
         }
+    }
+}
+
+/// 8.12 T5: Shift+Left/Right in a jump dialog must reach
+/// `Transition::ChangeJumpDepth` and submit the walk it asks for, while plain
+/// arrows and typing stay with the dialog.
+#[cfg(test)]
+mod jump_depth_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+
+    fn walk_depths(app: &App) -> Vec<usize> {
+        app.pending_job_submission
+            .iter()
+            .filter_map(|spec| match &spec.kind {
+                JobKind::CollectJumpCandidates { max_depth, .. } => Some(*max_depth),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn title(app: &App) -> &str {
+        app.state.dialogs.current().map_or("", |d| d.title.as_str())
+    }
+
+    #[tokio::test]
+    async fn shift_arrows_change_the_depth_and_plain_arrows_do_not() {
+        for (transition, name, base) in [
+            (
+                rwf_lib::state::Transition::ShowJumpToPathDialog,
+                "Jump to Directory",
+                3,
+            ),
+            (
+                rwf_lib::state::Transition::ShowJumpToFileDialog,
+                "Jump to File",
+                4,
+            ),
+        ] {
+            let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+            rwf_lib::state::update_state(&mut state, transition);
+            let mut app =
+                App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+            for code in [KeyCode::Left, KeyCode::Right] {
+                app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            app.handle_key_event(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SHIFT));
+            assert!(walk_depths(&app).is_empty());
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+            assert_eq!(walk_depths(&app), vec![base + 1]);
+            assert_eq!(title(&app), format!("{name} [depth {}]", base + 1));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+            // Neither walk was submitted yet: only the latest is worth running.
+            assert_eq!(walk_depths(&app), vec![base]);
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+    use rwf_lib::model::ui::ActivePane;
+
+    /// Shift+arrows and `Enter` through the real key path: another tab's row
+    /// moves the current tab only, and its directory read is submitted.
+    #[tokio::test]
+    async fn enter_on_another_tabs_row_reads_it_into_the_current_tab() {
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.tabs.create_tab();
+        state.tabs.active_index = 0;
+        state.ui.active_pane = ActivePane::Left;
+        state.tabs.tabs[1].left_pane.current_location =
+            rwf_lib::Location::Local(std::path::PathBuf::from("/rwf-test/other-tab"));
+        let before = format!("{:?}", state.tabs.tabs[1].history);
+        for transition in rwf_lib::input::action_to_transitions(
+            &state,
+            &rwf_lib::keybindings::Action::ShowHistoryDialog,
+        ) {
+            rwf_lib::state::update_state(&mut state, transition);
+        }
+        let mut app =
+            App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+        app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.state.dialogs.current().map(|d| d.title.as_str()),
+            Some("History [Tab 2 | Left]")
+        );
+        app.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(app.state.dialogs.is_empty());
+        assert_eq!(app.state.tabs.active_index, 0);
+        assert!(app
+            .state
+            .active_pane()
+            .current_location
+            .display_path()
+            .ends_with("other-tab"));
+        assert_eq!(format!("{:?}", app.state.tabs.tabs[1].history), before);
+        // The pane waits for a read that was really submitted.
+        let job_id = app.state.active_pane().active_job_id.expect("a read");
+        assert!(matches!(
+            app.state.jobs.active.get(&job_id).map(|j| &j.spec.kind),
+            Some(JobKind::ReadDirectory { location, .. })
+                if location.display_path().ends_with("other-tab")
+        ));
     }
 }
 

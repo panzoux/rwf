@@ -9,7 +9,7 @@ use rwf_lib::dialog::{Dialog, DialogContent};
 #[test]
 fn jump_to_file_empty() {
     let state = test_state();
-    let dialog = Dialog::jump_to_file("/test".to_string(), vec![]);
+    let dialog = Dialog::jump_to_file("/test".to_string(), vec![], 4);
     snapshot_dialog("jump_to_file_empty", &dialog, &state);
 }
 
@@ -24,6 +24,7 @@ fn jump_to_file_suggestions() {
             "/test/docs/guide.md".to_string(),
             "/test/docs/spec.md".to_string(),
         ],
+        4,
     );
     snapshot_dialog("jump_to_file_suggestions", &dialog, &state);
 }
@@ -38,6 +39,7 @@ fn jump_to_file_query_and_selection() {
             "/test/main.rs".to_string(),
             "/test/docs/guide.md".to_string(),
         ],
+        4,
     );
     if let DialogContent::JumpToFile(rwf_lib::dialog::JumpToFileDialog {
         query,

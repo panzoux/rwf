@@ -182,6 +182,7 @@
 | **ファイル一覧ペインへの常時タイプ表示** | 7.3 は File Information でのオンデマンド表示のみ。常時表示は都度 I/O コストのため別途検討 | Phase 8.9 |
 | **migemo: C/Migemo ライブラリ優先 + 内蔵 fallback**（実装済み、辞書は `scripts/install-migemo.ps1` で取得） | `migemo.dll` / `libmigemo.so.1` を実行時に読み込み、初回の辞書変換を不要に。無ければ内蔵 `rustmigemo`。辞書探索から cwd 相対を削除（旧前提「Linux でビルド失敗」は CI で否定）。辞書は GPL のため同梱せず本家 release から取得（[計画](8.10.migemo_library.md)） | Phase 8.10 |
 | **7-Zip 外部モジュール対応（アーカイブ形式拡張）** | 7z.dll/7z.so を実行時に読み込み、ある環境では全形式で 7-Zip を優先（RAR/LZH/ARJ/CAB 等に拡張）。無ければ内蔵へフォールバック。Linux / macOS の RAR は `unrar-ng` で補う（5.3・5.5・5.6 を統合）（[計画](8.11.sevenzip_external.md)） | Phase 8.11 |
+| **実使用で出た要望・不具合 8 件** | 画面崩れ、応答しないドライブ、履歴・検索欄・ジャンプの改善（[計画](8.12.dogfood_fixes.md)） | Phase 8.12 |
 | **`#![warn(missing_docs)]` 導入** | M7 で見送り（`model/dialog/` 約262項目・`rwf-bin/src/ui/` 約65項目が未着手） | Phase 8+ |
 
 ---

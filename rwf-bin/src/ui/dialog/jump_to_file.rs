@@ -13,6 +13,7 @@ use super::common::{DIALOG_DIM, DIALOG_INPUT, DIALOG_SELECTED, DIALOG_TEXT};
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::JumpToFileDialog;
 
+use super::frame::{hit_status, render_search_box};
 use super::DialogAction;
 
 /// Handle key input: text input + AND-filter suggestions (files + dirs) + arrow navigation.
@@ -33,6 +34,12 @@ pub(super) fn handle_input(
     match key.code {
         KeyCode::Esc => return DialogAction::Cancel,
         KeyCode::Enter => return DialogAction::Confirm,
+        KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => {
+            return DialogAction::ChangeJumpDepth { deeper: false }
+        }
+        KeyCode::Right if key.modifiers == KeyModifiers::SHIFT => {
+            return DialogAction::ChangeJumpDepth { deeper: true }
+        }
         KeyCode::Up if key.modifiers == KeyModifiers::NONE => {
             if *selected_index > 0 {
                 *selected_index -= 1;
@@ -111,19 +118,17 @@ pub(super) fn render_jump_to_file_dialog(
 ) {
     let rwf_lib::dialog::JumpToFileDialog {
         query,
-        cursor_pos,
         suggestions,
         dir_paths,
         selected_index,
         loading_job_id,
         ..
     } = dialog;
-    let (query, cursor_pos, selected_index) = (query.as_str(), *cursor_pos, *selected_index);
+    let (query, selected_index) = (query.as_str(), *selected_index);
     let is_loading = loading_job_id.is_some();
     let base_style = DIALOG_TEXT;
     let selected_style = DIALOG_SELECTED.add_modifier(Modifier::BOLD);
     let hint_style = DIALOG_DIM;
-    let input_style = DIALOG_INPUT;
     let sep_style = DIALOG_DIM;
     let preview_style = DIALOG_INPUT;
 
@@ -135,32 +140,11 @@ pub(super) fn render_jump_to_file_dialog(
     let item_width = area.width.saturating_sub(4) as usize;
 
     // ── Row 0: input field + hit count ────────────────────────────────────
-    let status = if is_loading {
-        if suggestions.is_empty() {
-            "searching…".to_string()
-        } else {
-            format!("{}+ hits", suggestions.len())
-        }
-    } else if suggestions.is_empty() {
-        "No match".to_string()
-    } else {
-        format!("{} hits", suggestions.len())
-    };
-    let status_width: u16 = 10;
-    let input_width = area.width.saturating_sub(status_width + 3).max(4);
-    let q_chars: Vec<char> = query.chars().collect();
-    let visible_chars = input_width as usize;
-    let scroll = cursor_pos.saturating_sub(visible_chars);
-    let visible_query: String = q_chars.iter().skip(scroll).take(visible_chars).collect();
-    let input_text = format!("{:<width$}", visible_query, width = visible_chars);
-    frame.render_widget(
-        Paragraph::new(input_text).style(input_style),
-        Rect::new(area.x + 1, area.y, input_width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{:>width$}", status, width = status_width as usize))
-            .style(base_style),
-        Rect::new(area.x + 1 + input_width, area.y, status_width, 1),
+    render_search_box(
+        frame,
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(3), 1),
+        query,
+        &hit_status(suggestions.len(), is_loading),
     );
 
     // ── Row 1: separator ──────────────────────────────────────────────────
@@ -225,13 +209,7 @@ pub(super) fn render_jump_to_file_dialog(
     let preview_y = area.y + area.height.saturating_sub(5);
     let preview_w = area.width.saturating_sub(2);
     let preview_lines = if !suggestions.is_empty() && clamped_sel < suggestions.len() {
-        let raw = &suggestions[clamped_sel];
-        let text = if raw.len() > 1024 {
-            &raw[..1024]
-        } else {
-            raw.as_str()
-        };
-        chunk_path_preview(text, preview_w, 4)
+        chunk_path_preview(&suggestions[clamped_sel], preview_w, 4)
     } else {
         vec![]
     };
@@ -243,12 +221,7 @@ pub(super) fn render_jump_to_file_dialog(
     // ── Row height-1: hint ────────────────────────────────────────────────
     let hint_y = area.y + area.height.saturating_sub(1);
     frame.render_widget(
-        Paragraph::new("↑↓:select  Enter:open  Esc:cancel  Bksp:del  ^K:clear").style(hint_style),
+        Paragraph::new("↑↓:select  Enter:open  Esc:cancel  S-←→:depth  ^K:clear").style(hint_style),
         Rect::new(area.x + 2, hint_y, item_width as u16, 1),
     );
-
-    // ── Cursor rendering on input row ─────────────────────────────────────
-    let cursor_x_in_visible = cursor_pos.saturating_sub(scroll);
-    let cursor_screen_x = (area.x + 1 + cursor_x_in_visible as u16).min(area.x + input_width);
-    frame.set_cursor_position((cursor_screen_x, area.y));
 }

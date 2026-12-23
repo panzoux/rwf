@@ -74,6 +74,24 @@ All key bindings are configurable via `keybindings.json`. Below are the default 
 | `Page Down` | Page Down | Scroll down by one page |
 | `Alt+Left` | History Back | Navigate to previous location in history |
 | `Alt+Right` | History Forward | Navigate to next location in history |
+| `Shift+H` | History List | Search and jump to a visited directory |
+
+**History list.** Opens on the history of the active pane, newest on top. Type to
+filter (space-separated words must all match; migemo applies when enabled), so letters
+such as `j` / `k` are search text here. Move with `↑↓`, `Home`, `End`, `PageUp` and
+`PageDown`; `Ctrl+K` clears the search.
+
+| Key | In the history list |
+|-----|---------------------|
+| `Tab` / `Left` / `Right` | Switch between the left and right pane histories |
+| `Shift+Left` / `Shift+Right` | Show the previous / next tab's history |
+| `*` | Show every tab's history together, each path once (press again to return) |
+| `Enter` | Go to the highlighted directory |
+| `Esc` | Close |
+
+On the current tab's own history, `Enter` moves that pane to that point in its history.
+On another tab's history or the all-tabs list, the current tab's active pane goes to the
+directory, and the other tab is left as it was.
 
 ### File Operations
 

@@ -868,19 +868,19 @@ impl SearchModel {
         }
     }
 
-    /// Filter a list of path strings with AND-token matching, using migemo when enabled.
+    /// Whether `text` contains every space-separated token of `query`, using
+    /// migemo when enabled. An empty or blank query matches everything.
+    pub fn matches_query(&self, text: &str, query: &str) -> bool {
+        query
+            .split_whitespace()
+            .all(|token| self.path_matches_token(text, token))
+    }
+
+    /// The candidate paths that [`Self::matches_query`] accepts.
     pub fn filter_paths(&self, candidates: &[String], query: &str) -> Vec<String> {
-        let tokens: Vec<&str> = query.split_whitespace().filter(|t| !t.is_empty()).collect();
-        if tokens.is_empty() {
-            return candidates.to_vec();
-        }
         candidates
             .iter()
-            .filter(|path| {
-                tokens
-                    .iter()
-                    .all(|token| self.path_matches_token(path, token))
-            })
+            .filter(|path| self.matches_query(path, query))
             .cloned()
             .collect()
     }

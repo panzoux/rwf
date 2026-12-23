@@ -11,6 +11,16 @@
 
 ## 未解決
 
+- **2026-12-24 メニュー型カスタム関数が選択ダイアログから開けない（コード読みのみ、実機未再現）** —
+  `handle_dialog_input` が `Enter` を先に `Confirm` にするため、`custom_function::handle_selector_input` の
+  `OpenMenu` に届かない。確定側は `CustomFunctionOutcome::Menu` で何もせず閉じる。8.12 以前から。関連: [8.12](8.12.dogfood_fixes.md)
+- **2026-12-24 ごく小さい migemo 辞書で `rustmigemo` が panic する** — 1〜2 語のテスト辞書で `kensak` まで
+  入力すると `bit_vector.rs` で落ちる。実辞書 2 つでは、試した範囲で起きていない。
+- **2026-12-24 ジャンプの収集は止まったドライブで worker を塞ぐ** — `execute_collect_jump_candidates` が
+  同期の `std::fs::read_dir` を使い、8.12 T4 の時間切れが効かない。書庫一覧の読み込みにも時間切れは無い。
+- **2026-12-24 起動時に応答しないドライブが 4 つ以上あると、他のタブの読み込みも最大 30 秒待つ** — worker 4 本を使い切るため。
+- **2026-12-24 パターンリネームの入力欄** — 日本語入力でカーソル位置がずれる。`Ctrl+→` の横スクロールは内容の幅を超えて 500 桁まで進む。
+
 - **2026-11-29 `Search.UseMigemo` が無視される** — 起動時は辞書が見つかれば常に migemo 有効
   （`AppState::new` が `use_migemo = true` を設定）。設定値 `false` は効かない。関連: [8.10 §8](8.10.migemo_library.md)
 - **2026-11-29 C/Migemo は入力中の正規表現メタ文字を一部しかエスケープしない** — `c++` → `++`、

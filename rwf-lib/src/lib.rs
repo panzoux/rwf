@@ -46,6 +46,8 @@ pub mod volume_info;
 pub mod worker_pool;
 
 #[cfg(test)]
+mod dialog_filter_tests;
+#[cfg(test)]
 pub mod test_utils;
 
 #[cfg(test)]
@@ -56,6 +58,9 @@ mod pane_read_visibility_tests;
 
 #[cfg(test)]
 mod pane_read_dedup_tests;
+
+#[cfg(test)]
+mod pane_read_ownership_tests;
 
 #[cfg(test)]
 mod refresh_correctness_tests;

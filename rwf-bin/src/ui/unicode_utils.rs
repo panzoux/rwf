@@ -73,6 +73,45 @@ pub fn pad_to_width(s: &str, target_width: usize) -> String {
     }
 }
 
+/// Cut out the display columns `skip_cols..skip_cols + width` of `s`, padded
+/// with spaces to exactly `width` columns. A wide character cut in half by
+/// either edge leaves a space in the column that falls inside.
+pub fn slice_columns(s: &str, skip_cols: usize, width: usize) -> String {
+    let end = skip_cols.saturating_add(width);
+    let mut out = String::new();
+    let mut used = 0; // columns written to `out`
+    let mut col = 0; // column in `s` where the current char starts
+    let mut kept_base = false;
+
+    for ch in s.chars() {
+        let char_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if char_width == 0 {
+            if kept_base {
+                out.push(ch);
+            }
+            continue;
+        }
+
+        let next = col + char_width;
+        kept_base = col >= skip_cols && next <= end;
+        if kept_base {
+            out.push(ch);
+            used += char_width;
+        } else if next > skip_cols && col < end {
+            let visible = next.min(end) - col.max(skip_cols);
+            out.extend(std::iter::repeat_n(' ', visible));
+            used += visible;
+        }
+        col = next;
+        if col > end {
+            break;
+        }
+    }
+
+    out.extend(std::iter::repeat_n(' ', width - used));
+    out
+}
+
 /// Smart truncate that preserves the end of the string (e.g., file extension)
 /// Truncates from the middle with ellipsis to show both start and end
 pub fn smart_truncate(s: &str, max_width: usize, ellipsis: &str) -> String {
@@ -261,6 +300,57 @@ mod tests {
     fn test_pad_already_too_long() {
         let result = pad_to_width("this is too long", 5);
         assert_eq!(result, "this is too long");
+    }
+
+    #[test]
+    fn test_slice_columns_ascii() {
+        assert_eq!(slice_columns("abcdefgh", 0, 4), "abcd");
+        assert_eq!(slice_columns("abcdefgh", 3, 4), "defg");
+    }
+
+    #[test]
+    fn test_slice_columns_cjk() {
+        assert_eq!(slice_columns("日本語テキスト", 0, 6), "日本語");
+        assert_eq!(slice_columns("日本語テキスト", 2, 4), "本語");
+        assert_eq!(slice_columns("a日b本", 1, 3), "日b");
+    }
+
+    #[test]
+    fn test_slice_columns_pads_to_exact_width() {
+        assert_eq!(slice_columns("ab", 0, 5), "ab   ");
+        assert_eq!(slice_columns("日本", 0, 7), "日本   ");
+    }
+
+    #[test]
+    fn test_slice_columns_wide_char_split_at_left_edge() {
+        assert_eq!(slice_columns("日本語", 1, 4), " 本 ");
+        assert_eq!(slice_columns("日ab", 1, 3), " ab");
+    }
+
+    #[test]
+    fn test_slice_columns_wide_char_split_at_right_edge() {
+        assert_eq!(slice_columns("日本語", 0, 5), "日本 ");
+        // Nothing narrower may slip into the column the wide char left blank.
+        assert_eq!(slice_columns("a日b", 0, 2), "a ");
+    }
+
+    #[test]
+    fn test_slice_columns_skip_beyond_end() {
+        assert_eq!(slice_columns("abc", 3, 3), "   ");
+        assert_eq!(slice_columns("日本", 500, 4), "    ");
+    }
+
+    #[test]
+    fn test_slice_columns_zero_width() {
+        assert_eq!(slice_columns("abc", 0, 0), "");
+        assert_eq!(slice_columns("日本", 1, 0), "");
+    }
+
+    #[test]
+    fn test_slice_columns_keeps_combining_mark_with_its_base() {
+        // U+0301 has no width of its own: it goes wherever its base goes.
+        assert_eq!(slice_columns("e\u{301}x", 0, 1), "e\u{301}");
+        assert_eq!(slice_columns("e\u{301}x", 1, 1), "x");
     }
 
     #[test]
