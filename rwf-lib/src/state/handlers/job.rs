@@ -1,5 +1,3 @@
-use crate::job::JobSpec;
-
 /// `tracing::info!`, or `debug!` for a background poll.
 macro_rules! job_trace {
     ($poll:expr, $($arg:tt)+) => {
@@ -454,8 +452,10 @@ impl AppState {
                             matches!(&spec.kind, crate::job::JobKind::ReadDirectory { .. })
                                 && spec.requesting_pane.is_some();
                         // A poll's failure is handled by `complete_poll_read` below (D9).
+                        // A read the pane no longer waits for is dropped silently: its
+                        // failure is no reason to move the pane or interrupt.
                         if deferred_to_fallback && spec.origin != crate::job::JobOrigin::Poll {
-                            if let crate::job::JobKind::ReadDirectory { location } = &spec.kind {
+                            if let Some(location) = self.awaited_read_location(spec) {
                                 let mut fallback = crate::job::JobSpec::new(
                                     crate::job::JobKind::ResolveFallbackPath {
                                         requested: location.clone(),
@@ -615,7 +615,9 @@ impl AppState {
                                         };
 
                                         // Verify job ownership
-                                        if pane.active_job_id == Some(*job_id) {
+                                        if pane.active_job_id == Some(*job_id)
+                                            && pane.current_location == *location
+                                        {
                                             let pane_name = match pane_side {
                                                 crate::model::ActivePane::Left => "Left",
                                                 crate::model::ActivePane::Right => "Right",
@@ -632,6 +634,11 @@ impl AppState {
                                             pane.active_job_id = None; // Job complete
                                         } else {
                                             tracing::warn!("[CompleteJob::ReadDirectory] Stale job result (id={:?}, expected={:?}). Discarding.", job_id, pane.active_job_id);
+                                            // Owned but moved since (the main loop can
+                                            // claim a job after the pane left): release.
+                                            if pane.active_job_id == Some(*job_id) {
+                                                pane.disown_read();
+                                            }
                                         }
                                     } else {
                                         tracing::warn!("[CompleteJob::ReadDirectory] Tab not found (likely closed)! tab_id={}, job_id={:?}. Cancelling job.", requesting_tab_id, job_id);
@@ -683,13 +690,14 @@ impl AppState {
                                             crate::model::ActivePane::Left => &mut tab.left_pane,
                                             crate::model::ActivePane::Right => &mut tab.right_pane,
                                         };
-                                        pane.is_loading = false;
-                                        // Release the job id too. Clearing only
-                                        // `is_loading` leaves the pane in the shape
-                                        // `docs/DIAGNOSTIC_BUNDLES.md` describes as
-                                        // still-working, and leaves a stale id for the
-                                        // ownership check above to compare against.
+                                        // A superseded read leaves the pane alone:
+                                        // `is_loading` may belong to a newer one.
                                         if pane.active_job_id == Some(*job_id) {
+                                            // Release the job id too. Clearing only
+                                            // `is_loading` leaves the pane in the shape
+                                            // `docs/DIAGNOSTIC_BUNDLES.md` describes as
+                                            // still-working.
+                                            pane.is_loading = false;
                                             pane.active_job_id = None;
                                         }
                                     }
@@ -719,8 +727,23 @@ impl AppState {
                                 ) => found.clone(),
                                 _ => None,
                             };
+                            // The search can take a while. A pane that has moved on, or
+                            // is reading again, is left alone.
+                            let asking_pane = spec.requesting_pane.and_then(|(tab_id, side)| {
+                                let tab = self.tabs.tabs.iter().find(|t| t.id == tab_id)?;
+                                Some(match side {
+                                    crate::model::ActivePane::Left => &tab.left_pane,
+                                    crate::model::ActivePane::Right => &tab.right_pane,
+                                })
+                            });
+                            let tab_open = asking_pane.is_some();
+                            if asking_pane.is_some_and(|pane| {
+                                pane.current_location != *requested || pane.active_job_id.is_some()
+                            }) {
+                                return Some(result_obj);
+                            }
                             match (ancestor, spec.requesting_pane) {
-                                (Some(dir), Some((tab_id, side))) => {
+                                (Some(dir), Some((tab_id, side))) if tab_open => {
                                     // Ordinary case: a deleted worktree, an unmounted
                                     // drive. Land on the nearest surviving directory and
                                     // say so in the task panel — no modal.
@@ -730,17 +753,10 @@ impl AppState {
                                         requested.display_path(),
                                         dir.display_path()
                                     ));
-                                    let refresh = update_state(
-                                        self,
-                                        Transition::ChangeLocation {
-                                            pane: side,
-                                            location: dir,
-                                        },
-                                    );
+                                    let moved = self.change_location_in_tab(tab_id, side, &dir);
                                     // Forward the ReadDirectory the navigation asks for,
                                     // or the pane loads forever.
-                                    result_obj.jobs_to_start.extend(refresh.jobs_to_start);
-                                    let _ = tab_id;
+                                    result_obj.jobs_to_start.extend(moved.jobs_to_start);
                                     result_obj.ui_changed = true;
                                 }
                                 _ => {
@@ -833,19 +849,13 @@ impl AppState {
                                     };
                                     pane_model.current_location = location.clone();
                                     pane_model.entries.clear();
-                                    pane_model.is_loading = true;
                                     pane_model.cursor = 0;
                                     pane_model.scroll_offset = 0;
                                     // Set when the picker returned a file: park the cursor on it
                                     // once the parent directory finishes loading.
                                     pane_model.pending_cursor_name = cursor_name;
-                                    let job_spec = crate::job::JobSpec::new(
-                                        crate::job::JobKind::ReadDirectory { location },
-                                    )
-                                    .with_requesting_pane(tab_id, pane);
-                                    // ReadDirectory contract: the pane owns its read.
-                                    pane_model.active_job_id = Some(job_spec.id);
-                                    result_obj.jobs_to_start.push(job_spec);
+                                    let read = self.begin_pane_read(tab_id, pane, location);
+                                    result_obj.jobs_to_start.extend(read.jobs_to_start);
                                     result_obj.ui_changed = true;
                                 }
                                 crate::pipe_to_action::PipeToActionResult::ClipText(text) => {
@@ -2142,23 +2152,15 @@ impl AppState {
                 Some(result)
             }
             Transition::RetryPaneRead { tab_id, side } => {
-                let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == *tab_id) else {
+                let Some(tab) = self.tabs.tabs.iter().find(|t| t.id == *tab_id) else {
                     // The tab closed while the dialog was up; nothing to retry into.
                     return Some(StateUpdateResult::none());
                 };
-                let pane = match side {
-                    crate::model::ActivePane::Left => &mut tab.left_pane,
-                    crate::model::ActivePane::Right => &mut tab.right_pane,
+                let location = match side {
+                    crate::model::ActivePane::Left => tab.left_pane.current_location.clone(),
+                    crate::model::ActivePane::Right => tab.right_pane.current_location.clone(),
                 };
-                let job = JobSpec::new(crate::job::JobKind::ReadDirectory {
-                    location: pane.current_location.clone(),
-                })
-                .with_requesting_pane(*tab_id, *side);
-                pane.is_loading = true;
-                pane.active_job_id = Some(job.id);
-                let mut result = StateUpdateResult::with_job(job);
-                result.ui_changed = true;
-                Some(result)
+                Some(self.begin_pane_read(*tab_id, *side, location))
             }
             Transition::NavigateToHistoryIndex { pane, index } => {
                 let location = {
@@ -2166,32 +2168,8 @@ impl AppState {
                     tab.history.jump_to_index(*pane, *index)
                 };
                 if let Some(location) = location {
-                    let cached_entries = self.cache.get(&location);
                     let tab_id = self.current_tab().id;
-                    let tab = self.current_tab_mut();
-                    let pane_model = match pane {
-                        crate::model::ActivePane::Left => &mut tab.left_pane,
-                        crate::model::ActivePane::Right => &mut tab.right_pane,
-                    };
-                    pane_model.current_location = location.clone();
-                    pane_model.cursor = 0;
-                    pane_model.scroll_offset = 0;
-                    if let Some(entries) = cached_entries {
-                        pane_model.raw_entries = entries.clone();
-                        pane_model.entries = entries;
-                        pane_model.is_loading = false;
-                        pane_model.apply_sort();
-                        pane_model.apply_current_filter();
-                        Some(StateUpdateResult::with_ui_change())
-                    } else {
-                        pane_model.entries.clear();
-                        pane_model.is_loading = true;
-                        let job_spec =
-                            JobSpec::new(crate::job::JobKind::ReadDirectory { location })
-                                .with_requesting_pane(tab_id, *pane);
-                        pane_model.active_job_id = Some(job_spec.id);
-                        Some(StateUpdateResult::with_job(job_spec))
-                    }
+                    Some(self.show_history_location(tab_id, *pane, location))
                 } else {
                     Some(StateUpdateResult::none())
                 }

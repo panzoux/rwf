@@ -102,6 +102,23 @@ impl PaneModel {
         found
     }
 
+    /// Show a listing taken from the cache. The pane stops waiting for whatever it
+    /// was reading: that read belongs to a directory no longer shown.
+    pub(crate) fn show_cached_listing(&mut self, entries: Vec<FileEntry>) {
+        self.disown_read();
+        self.raw_entries = entries.clone();
+        self.entries = entries;
+        self.apply_sort();
+        self.apply_current_filter();
+    }
+
+    /// Stop waiting for a pane read, and for the cursor move it was to make.
+    pub(crate) fn disown_read(&mut self) {
+        self.active_job_id = None;
+        self.pending_cursor_name = None;
+        self.is_loading = false;
+    }
+
     /// Apply a completed read of `location` (Phase 7.5 T1). Returns whether what the pane
     /// shows changed.
     ///

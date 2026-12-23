@@ -58,6 +58,9 @@ mod pane_read_visibility_tests;
 mod pane_read_dedup_tests;
 
 #[cfg(test)]
+mod pane_read_ownership_tests;
+
+#[cfg(test)]
 mod refresh_correctness_tests;
 
 #[cfg(test)]

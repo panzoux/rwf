@@ -21,6 +21,25 @@ impl AppState {
             .map_or_else(|| "?".to_string(), |n| n.to_string())
     }
 
+    /// The directory a pane read was for, if its pane still waits for that read:
+    /// still there, and not owned by a newer one.
+    pub(crate) fn awaited_read_location<'a>(
+        &self,
+        spec: &'a crate::job::JobSpec,
+    ) -> Option<&'a crate::model::Location> {
+        let crate::job::JobKind::ReadDirectory { location } = &spec.kind else {
+            return None;
+        };
+        let (tab_id, side) = spec.requesting_pane?;
+        let tab = self.tabs.tabs.iter().find(|t| t.id == tab_id)?;
+        let pane = match side {
+            crate::model::ActivePane::Left => &tab.left_pane,
+            crate::model::ActivePane::Right => &tab.right_pane,
+        };
+        (pane.current_location == *location && pane.active_job_id == Some(spec.id))
+            .then_some(location)
+    }
+
     /// Register a pane's `ReadDirectory` as a quiet background job, so its tab shows a
     /// spinner and the job manager lists it while it runs (Phase 7.22 §2).
     ///

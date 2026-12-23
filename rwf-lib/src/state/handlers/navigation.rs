@@ -1,4 +1,5 @@
-use crate::job::JobSpec;
+use crate::job::{JobKind, JobOrigin, JobSpec};
+use crate::model::{ActivePane, Location};
 use crate::state::{AppState, HistoryDirection, StateUpdateResult, Transition};
 use tracing::debug;
 
@@ -60,73 +61,8 @@ impl AppState {
                     location.display_path()
                 );
 
-                let cached_entries = self.cache.get(location);
-
-                let tab = self.current_tab();
-                let tab_id = tab.id;
-                let (current_loc, current_cursor, current_scroll) = match pane {
-                    crate::model::ActivePane::Left => (
-                        tab.left_pane.current_location.clone(),
-                        tab.left_pane.cursor,
-                        tab.left_pane.scroll_offset,
-                    ),
-                    crate::model::ActivePane::Right => (
-                        tab.right_pane.current_location.clone(),
-                        tab.right_pane.cursor,
-                        tab.right_pane.scroll_offset,
-                    ),
-                };
-
-                self.navigation_cache
-                    .save(current_loc.clone(), current_cursor, current_scroll);
-                let restored_position = self.navigation_cache.restore(location);
-
-                let tab_mut = self.current_tab_mut();
-                tab_mut.history.push(*pane, current_loc);
-
-                let pane_model = match pane {
-                    crate::model::ActivePane::Left => &mut tab_mut.left_pane,
-                    crate::model::ActivePane::Right => &mut tab_mut.right_pane,
-                };
-                pane_model.current_location = location.clone();
-
-                if let Some((cached_cursor, cached_scroll)) = restored_position {
-                    pane_model.cursor = cached_cursor;
-                    pane_model.scroll_offset = cached_scroll;
-                } else {
-                    pane_model.cursor = 0;
-                    pane_model.scroll_offset = 0;
-                }
-
-                if let Some(entries) = cached_entries {
-                    pane_model.raw_entries = entries.clone();
-                    pane_model.entries = entries;
-                    pane_model.is_loading = false;
-                    pane_model.apply_sort();
-                    pane_model.apply_current_filter();
-                    if !pane_model.entries.is_empty() {
-                        pane_model.cursor = pane_model.cursor.min(pane_model.entries.len() - 1);
-                    } else {
-                        pane_model.cursor = 0;
-                        pane_model.scroll_offset = 0;
-                    }
-                    Some(StateUpdateResult::with_ui_change())
-                } else {
-                    // Clear current entries and set loading state. cursor/scroll_offset
-                    // were already set above (restored from navigation_cache, or 0 for a
-                    // fresh location) — keep that value; CompleteJob's ReadDirectory
-                    // handler clamps it via update_scroll() once entries arrive, instead
-                    // of resetting it here and losing the restored position.
-                    pane_model.entries.clear();
-                    pane_model.is_loading = true;
-
-                    let job_spec = JobSpec::new(crate::job::JobKind::ReadDirectory {
-                        location: location.clone(),
-                    })
-                    .with_requesting_pane(tab_id, *pane);
-                    pane_model.active_job_id = Some(job_spec.id);
-                    Some(StateUpdateResult::with_job(job_spec))
-                }
+                let tab_id = self.current_tab().id;
+                Some(self.change_location_in_tab(tab_id, *pane, location))
             }
 
             Transition::NavigateUp { pane } => {
@@ -184,37 +120,138 @@ impl AppState {
                 };
 
                 if let Some(location) = location {
-                    let cached_entries = self.cache.get(&location);
-                    let tab = self.current_tab_mut();
-                    let pane_model = match pane {
-                        crate::model::ActivePane::Left => &mut tab.left_pane,
-                        crate::model::ActivePane::Right => &mut tab.right_pane,
-                    };
-                    pane_model.current_location = location.clone();
-                    pane_model.cursor = 0;
-                    pane_model.scroll_offset = 0;
-
-                    if let Some(entries) = cached_entries {
-                        pane_model.raw_entries = entries.clone();
-                        pane_model.entries = entries;
-                        pane_model.is_loading = false;
-                        pane_model.apply_sort();
-                        pane_model.apply_current_filter();
-                        Some(StateUpdateResult::with_ui_change())
-                    } else {
-                        pane_model.entries.clear();
-                        pane_model.is_loading = true;
-                        let tab_id = self.current_tab().id;
-                        let job_spec =
-                            JobSpec::new(crate::job::JobKind::ReadDirectory { location })
-                                .with_requesting_pane(tab_id, *pane);
-                        Some(StateUpdateResult::with_job(job_spec))
-                    }
+                    let tab_id = self.current_tab().id;
+                    Some(self.show_history_location(tab_id, *pane, location))
                 } else {
                     Some(StateUpdateResult::none())
                 }
             }
             _ => None,
         }
+    }
+
+    /// Move one tab's pane to `location`, saving the position it leaves in that tab's
+    /// history. The tab need not be the active one: a failed read moves the pane that
+    /// asked for it, wherever the user is by then.
+    pub(crate) fn change_location_in_tab(
+        &mut self,
+        tab_id: usize,
+        side: ActivePane,
+        location: &Location,
+    ) -> StateUpdateResult {
+        let cached_entries = self.cache.get(location);
+
+        let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return StateUpdateResult::none();
+        };
+        let pane_model = match side {
+            ActivePane::Left => &mut tab.left_pane,
+            ActivePane::Right => &mut tab.right_pane,
+        };
+        let current_location = pane_model.current_location.clone();
+        self.navigation_cache.save(
+            current_location.clone(),
+            pane_model.cursor,
+            pane_model.scroll_offset,
+        );
+        let (cursor, scroll_offset) = self.navigation_cache.restore(location).unwrap_or((0, 0));
+        tab.history.push(side, current_location);
+
+        let pane_model = match side {
+            ActivePane::Left => &mut tab.left_pane,
+            ActivePane::Right => &mut tab.right_pane,
+        };
+        pane_model.current_location = location.clone();
+        pane_model.cursor = cursor;
+        pane_model.scroll_offset = scroll_offset;
+
+        if let Some(entries) = cached_entries {
+            pane_model.show_cached_listing(entries);
+            if !pane_model.entries.is_empty() {
+                pane_model.cursor = pane_model.cursor.min(pane_model.entries.len() - 1);
+            } else {
+                pane_model.cursor = 0;
+                pane_model.scroll_offset = 0;
+            }
+            StateUpdateResult::with_ui_change()
+        } else {
+            // Keep the cursor/scroll_offset set above: CompleteJob clamps them via
+            // update_scroll() once entries arrive, without losing the position.
+            pane_model.entries.clear();
+            self.begin_pane_read(tab_id, side, location.clone())
+        }
+    }
+
+    /// Show a location taken from the pane's history, which is already positioned on it.
+    pub(crate) fn show_history_location(
+        &mut self,
+        tab_id: usize,
+        side: ActivePane,
+        location: Location,
+    ) -> StateUpdateResult {
+        let cached_entries = self.cache.get(&location);
+        let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return StateUpdateResult::none();
+        };
+        let pane_model = match side {
+            ActivePane::Left => &mut tab.left_pane,
+            ActivePane::Right => &mut tab.right_pane,
+        };
+        pane_model.current_location = location.clone();
+        pane_model.cursor = 0;
+        pane_model.scroll_offset = 0;
+        if let Some(entries) = cached_entries {
+            pane_model.show_cached_listing(entries);
+            StateUpdateResult::with_ui_change()
+        } else {
+            pane_model.entries.clear();
+            self.begin_pane_read(tab_id, side, location)
+        }
+    }
+
+    /// Make the pane wait for a read of `location`: the one already running for this
+    /// pane if there is one, otherwise a new job (8.12 T4). A slow directory would
+    /// otherwise collect one stuck worker per visit.
+    ///
+    /// Not for the re-read after a file operation: a read that started before the
+    /// operation can list what was there before it.
+    pub(crate) fn begin_pane_read(
+        &mut self,
+        tab_id: usize,
+        side: ActivePane,
+        location: Location,
+    ) -> StateUpdateResult {
+        let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return StateUpdateResult::none();
+        };
+        let pane_model = match side {
+            ActivePane::Left => &mut tab.left_pane,
+            ActivePane::Right => &mut tab.right_pane,
+        };
+
+        let owned = pane_model.active_job_id;
+        let running = self
+            .jobs
+            .active
+            .values()
+            .filter(|job| {
+                !job.cancel_requested
+                    && job.spec.origin != JobOrigin::Poll
+                    && job.spec.requesting_pane == Some((tab_id, side))
+                    && matches!(&job.spec.kind,
+                        JobKind::ReadDirectory { location: reading } if *reading == location)
+            })
+            .max_by_key(|job| (Some(job.spec.id) == owned, job.spec.created_at))
+            .map(|job| job.spec.id);
+
+        pane_model.is_loading = true;
+        if let Some(job_id) = running {
+            pane_model.active_job_id = Some(job_id);
+            return StateUpdateResult::with_ui_change();
+        }
+        let job_spec =
+            JobSpec::new(JobKind::ReadDirectory { location }).with_requesting_pane(tab_id, side);
+        pane_model.active_job_id = Some(job_spec.id);
+        StateUpdateResult::with_job(job_spec)
     }
 }
