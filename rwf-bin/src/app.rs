@@ -3503,6 +3503,7 @@ mod leap_investigation {
     /// main loop does each tick.
     async fn flush_jobs(app: &mut App) {
         let jobs: Vec<JobSpec> = app.pending_job_submission.drain(..).collect();
+        let mut submitted = Vec::new();
         for job_spec in jobs {
             // Mirrors the drain's main-thread interception. Without it this helper
             // would hand `SetClipboard` to the pool — the very bug it should catch.
@@ -3511,18 +3512,22 @@ mod leap_investigation {
                 app.run_clipboard_job(&text);
                 continue;
             }
+            submitted.push(job_spec.id);
             app.state.jobs.start_job(job_spec.clone());
             if let Some(pool) = app.worker_pool.as_ref() {
                 pool.submit_job(job_spec);
             }
         }
+        // A job reports `Started` before it completes, so waiting for the first
+        // event is not enough: wait until none of the submitted jobs is active.
         for _ in 0..200 {
-            let got_event = if let Some(pool) = app.worker_pool.as_mut() {
-                !rwf_lib::process_pending_events(pool, &mut app.state).is_empty()
-            } else {
-                false
-            };
-            if got_event {
+            if let Some(pool) = app.worker_pool.as_mut() {
+                rwf_lib::process_pending_events(pool, &mut app.state);
+            }
+            if !submitted
+                .iter()
+                .any(|id| app.state.jobs.active.contains_key(id))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
