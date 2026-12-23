@@ -1480,7 +1480,7 @@ mod tests {
     #[test]
     fn jump_to_path_takes_typed_text_without_checking_it_exists() {
         let mut state = test_state();
-        let mut dialog = Dialog::jump_to_path("/root".to_string(), vec![]);
+        let mut dialog = Dialog::jump_to_path("/root".to_string(), vec![], 3);
         if let rwf_lib::dialog::DialogContent::JumpToPath(d) = &mut dialog.content {
             d.query = "does/not/exist".to_string();
         }
@@ -1497,7 +1497,8 @@ mod tests {
     #[test]
     fn jump_to_file_opens_a_listed_directory_from_its_candidate_flag() {
         let mut state = test_state();
-        let mut dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/sub".to_string()]);
+        let mut dialog =
+            Dialog::jump_to_file("/root".to_string(), vec!["/root/sub".to_string()], 4);
         if let rwf_lib::dialog::DialogContent::JumpToFile(d) = &mut dialog.content {
             d.dir_paths.insert("/root/sub".to_string());
         }
@@ -1514,7 +1515,7 @@ mod tests {
     #[test]
     fn jump_to_file_opens_a_files_parent_with_the_cursor_on_it() {
         let mut state = test_state();
-        let dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/a.txt".to_string()]);
+        let dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/a.txt".to_string()], 4);
         state.dialogs.push(dialog);
 
         let job = process_dialog_confirmation(&mut state).expect("navigates");

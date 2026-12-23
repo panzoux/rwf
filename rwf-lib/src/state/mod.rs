@@ -881,6 +881,10 @@ pub enum Transition {
         path: String,
     },
     ShowJumpToPathDialog,
+    /// Search one level deeper or shallower in the open jump dialog
+    ChangeJumpDepth {
+        deeper: bool,
+    },
     ShowJumpToFileDialog,
     NavigateToRegisteredFolder {
         folder_index: usize,
@@ -1528,10 +1532,9 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
     }
 }
 
-/// Collect directory candidates for the Jump to Path dialog.
-///
 /// Collect fast (instant) candidates for Jump to Directory dialog.
-/// Returns current pane subdirs + registered folders + navigation history.
+/// Returns current pane subdirs + registered folders + every tab's locations and
+/// navigation history (current tab first, newest first).
 /// The disk walk is done asynchronously by a CollectJumpCandidates job.
 fn collect_jump_path_fast_candidates(state: &AppState) -> Vec<String> {
     use std::collections::HashSet;
@@ -1562,18 +1565,35 @@ fn collect_jump_path_fast_candidates(state: &AppState) -> Vec<String> {
         }
     }
 
-    // 3. Navigation history (both panes, current tab)
-    let tab = state.current_tab();
-    let (left_stack, _) = tab
-        .history
-        .stack_and_pos(crate::model::ui::ActivePane::Left);
-    let (right_stack, _) = tab
-        .history
-        .stack_and_pos(crate::model::ui::ActivePane::Right);
-    for loc in left_stack.iter().chain(right_stack.iter()) {
-        let p = loc.display_path();
-        if !p.is_empty() && seen.insert(p.clone()) {
-            candidates.push(p);
+    // 3. Both panes of every tab: where it is now, then its history, newest first.
+    let current = state.tabs.active_index;
+    let sides = [
+        state.ui.active_pane,
+        match state.ui.active_pane {
+            crate::model::ui::ActivePane::Left => crate::model::ui::ActivePane::Right,
+            crate::model::ui::ActivePane::Right => crate::model::ui::ActivePane::Left,
+        },
+    ];
+    let other_tabs = state
+        .tabs
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != current)
+        .map(|(_, tab)| tab);
+    for tab in std::iter::once(state.current_tab()).chain(other_tabs) {
+        let locations = sides.map(|side| match side {
+            crate::model::ui::ActivePane::Left => &tab.left_pane.current_location,
+            crate::model::ui::ActivePane::Right => &tab.right_pane.current_location,
+        });
+        let history = sides
+            .iter()
+            .flat_map(|side| tab.history.stack_and_pos(*side).0.iter().rev());
+        for loc in locations.into_iter().chain(history) {
+            let p = loc.display_path();
+            if !p.is_empty() && seen.insert(p.clone()) {
+                candidates.push(p);
+            }
         }
     }
 

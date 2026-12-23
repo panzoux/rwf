@@ -132,6 +132,11 @@ pub enum DialogAction {
     NavigateReportHistory {
         older: bool,
     },
+    /// Search one level deeper or shallower in a jump dialog (Shift+Right /
+    /// Shift+Left). The app loop dispatches `Transition::ChangeJumpDepth`.
+    ChangeJumpDepth {
+        deeper: bool,
+    },
 }
 
 fn archive_ext_for_format(fmt: rwf_lib::ArchiveFormat) -> &'static str {

@@ -40,7 +40,7 @@ mod tests {
         open_dialog(&mut state);
         let dialog = state.dialogs.current().expect("dialog must be open");
         assert!(!dialog.title.is_empty(), "dialog title must not be empty");
-        assert_eq!(dialog.title, "Jump to Directory");
+        assert_eq!(dialog.title, "Jump to Directory [depth 3]");
     }
 
     // ---- Initial state ------------------------------------------------------

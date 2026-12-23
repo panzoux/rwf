@@ -1633,6 +1633,9 @@ mod jump_to_path_tests;
 mod jump_to_file_tests;
 
 #[cfg(test)]
+mod jump_depth_tests;
+
+#[cfg(test)]
 mod sorting_tests;
 
 #[cfg(test)]

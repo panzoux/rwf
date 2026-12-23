@@ -2849,7 +2849,8 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         OpResult::Success(SuccessData::None)
     }
 
-    /// Walk the filesystem collecting jump-navigation candidates.
+    /// Walk the filesystem collecting jump-navigation candidates, level by level,
+    /// so that the result cap never drops a shallow entry in favour of a deep one.
     /// Yields periodically so other tasks can run; respects cancellation.
     async fn execute_collect_jump_candidates(
         &self,
@@ -2873,9 +2874,9 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         ];
 
         let mut candidates: Vec<(String, bool)> = Vec::new();
-        let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(std::path::PathBuf::from(root), 0)];
+        let mut queue = std::collections::VecDeque::from([(std::path::PathBuf::from(root), 0)]);
 
-        while let Some((dir, depth)) = stack.pop() {
+        while let Some((dir, depth)) = queue.pop_front() {
             if cancel.is_cancelled() {
                 return OpResult::Cancelled;
             }
@@ -2902,7 +2903,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                         }
                     }
                     if is_dir && depth < max_depth {
-                        stack.push((path, depth + 1));
+                        queue.push_back((path, depth + 1));
                     }
                 }
             }
@@ -3098,6 +3099,50 @@ mod tests {
     use crate::backend::MockArchiveHandler;
     use crate::job::{JobKind, JobSpec};
     use tempfile::TempDir;
+
+    /// A cap too small for the whole tree must be spent level by level: depth first
+    /// would fill it from one branch and lose the other branch's shallow entries.
+    #[tokio::test]
+    async fn jump_candidates_are_collected_breadth_first() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+        for branch in ["a", "b"] {
+            for leaf in ["1", "2", "3"] {
+                std::fs::create_dir_all(root.join(branch).join("child").join(leaf)).unwrap();
+            }
+        }
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let executor = JobExecutor::new(
+            Arc::new(LocalFilesystemBackend::new()),
+            Arc::new(MockArchiveHandler),
+            event_tx,
+        );
+
+        let result = executor
+            .execute_collect_jump_candidates(
+                &root.to_string_lossy(),
+                false,
+                4,
+                3,
+                &CancellationToken::new(),
+            )
+            .await;
+
+        let OpResult::Success(SuccessData::JumpCandidates(found)) = result else {
+            panic!("expected candidates, got {result:?}");
+        };
+        let found: std::collections::HashSet<String> = found.into_iter().map(|(p, _)| p).collect();
+        let expected: std::collections::HashSet<String> = [
+            root.join("a"),
+            root.join("b"),
+            root.join("a").join("child"),
+            root.join("b").join("child"),
+        ]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(found, expected);
+    }
 
     #[tokio::test]
     async fn test_execute_read_directory() {

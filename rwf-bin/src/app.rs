@@ -1645,6 +1645,17 @@ impl App {
                     }
                     return true;
                 }
+                crate::ui::dialog::DialogAction::ChangeJumpDepth { deeper } => {
+                    // Dialog stays open while the new walk runs.
+                    let result = rwf_lib::state::update_state(
+                        &mut self.state,
+                        rwf_lib::state::Transition::ChangeJumpDepth { deeper },
+                    );
+                    for job_spec in result.jobs_to_start {
+                        self.pending_job_submission.push(job_spec);
+                    }
+                    return true;
+                }
                 crate::ui::dialog::DialogAction::NavigateReportHistory { older } => {
                     // Dialog stays open — same pattern as ToggleHeaderView above.
                     let result = rwf_lib::state::update_state(
@@ -4624,6 +4635,66 @@ mod operation_report_navigation_tests {
                 assert!(content.is_actionable());
             }
             other => panic!("expected DialogContent::OperationReportView, got {other:?}"),
+        }
+    }
+}
+
+/// 8.12 T5: Shift+Left/Right in a jump dialog must reach
+/// `Transition::ChangeJumpDepth` and submit the walk it asks for, while plain
+/// arrows and typing stay with the dialog.
+#[cfg(test)]
+mod jump_depth_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+
+    fn walk_depths(app: &App) -> Vec<usize> {
+        app.pending_job_submission
+            .iter()
+            .filter_map(|spec| match &spec.kind {
+                JobKind::CollectJumpCandidates { max_depth, .. } => Some(*max_depth),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn title(app: &App) -> &str {
+        app.state.dialogs.current().map_or("", |d| d.title.as_str())
+    }
+
+    #[tokio::test]
+    async fn shift_arrows_change_the_depth_and_plain_arrows_do_not() {
+        for (transition, name, base) in [
+            (
+                rwf_lib::state::Transition::ShowJumpToPathDialog,
+                "Jump to Directory",
+                3,
+            ),
+            (
+                rwf_lib::state::Transition::ShowJumpToFileDialog,
+                "Jump to File",
+                4,
+            ),
+        ] {
+            let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+            rwf_lib::state::update_state(&mut state, transition);
+            let mut app =
+                App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+            for code in [KeyCode::Left, KeyCode::Right] {
+                app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            app.handle_key_event(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SHIFT));
+            assert!(walk_depths(&app).is_empty());
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+            assert_eq!(walk_depths(&app), vec![base + 1]);
+            assert_eq!(title(&app), format!("{name} [depth {}]", base + 1));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+            assert_eq!(walk_depths(&app), vec![base + 1, base]);
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
         }
     }
 }

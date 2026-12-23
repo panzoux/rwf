@@ -33,6 +33,12 @@ pub(super) fn handle_input(
     match key.code {
         KeyCode::Esc => return DialogAction::Cancel,
         KeyCode::Enter => return DialogAction::Confirm,
+        KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => {
+            return DialogAction::ChangeJumpDepth { deeper: false }
+        }
+        KeyCode::Right if key.modifiers == KeyModifiers::SHIFT => {
+            return DialogAction::ChangeJumpDepth { deeper: true }
+        }
         KeyCode::Up if key.modifiers == KeyModifiers::NONE => {
             if *selected_index > 0 {
                 *selected_index -= 1;
@@ -243,7 +249,7 @@ pub(super) fn render_jump_to_file_dialog(
     // ── Row height-1: hint ────────────────────────────────────────────────
     let hint_y = area.y + area.height.saturating_sub(1);
     frame.render_widget(
-        Paragraph::new("↑↓:select  Enter:open  Esc:cancel  Bksp:del  ^K:clear").style(hint_style),
+        Paragraph::new("↑↓:select  Enter:open  Esc:cancel  S-←→:depth  ^K:clear").style(hint_style),
         Rect::new(area.x + 2, hint_y, item_width as u16, 1),
     );
 

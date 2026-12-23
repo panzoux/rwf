@@ -9,7 +9,7 @@ use rwf_lib::dialog::{Dialog, DialogContent};
 #[test]
 fn jump_to_path_empty() {
     let state = test_state();
-    let dialog = Dialog::jump_to_path("/test".to_string(), vec![]);
+    let dialog = Dialog::jump_to_path("/test".to_string(), vec![], 3);
     snapshot_dialog("jump_to_path_empty", &dialog, &state);
 }
 
@@ -23,6 +23,7 @@ fn jump_to_path_suggestions() {
             "/test/beta".to_string(),
             "/test/gamma/delta".to_string(),
         ],
+        3,
     );
     snapshot_dialog("jump_to_path_suggestions", &dialog, &state);
 }
@@ -37,6 +38,7 @@ fn jump_to_path_query_and_selection() {
             "/test/albatross".to_string(),
             "/test/beta".to_string(),
         ],
+        3,
     );
     if let DialogContent::JumpToPath(rwf_lib::dialog::JumpToPathDialog {
         query,

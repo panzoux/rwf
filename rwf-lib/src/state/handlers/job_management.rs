@@ -21,6 +21,37 @@ impl AppState {
             .map_or_else(|| "?".to_string(), |n| n.to_string())
     }
 
+    /// End the jump dialog's wait for `job_id`. `found` is `None` when the walk
+    /// failed or was cancelled. A walk no dialog waits for any more (superseded by
+    /// a depth change, or its dialog closed) is ignored. Returns whether one did.
+    pub(crate) fn finish_jump_collection(
+        &mut self,
+        job_id: crate::job::JobId,
+        found: Option<&[(String, bool)]>,
+    ) -> bool {
+        use crate::dialog::DialogContent;
+        for dialog in self.dialogs.stack.iter_mut().rev() {
+            match &mut dialog.content {
+                DialogContent::JumpToPath(d) if d.loading_job_id == Some(job_id) => {
+                    d.loading_job_id = None;
+                    if let Some(found) = found {
+                        d.apply_collected(found, &self.search);
+                    }
+                    return true;
+                }
+                DialogContent::JumpToFile(d) if d.loading_job_id == Some(job_id) => {
+                    d.loading_job_id = None;
+                    if let Some(found) = found {
+                        d.apply_collected(found, &self.search);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// The directory a pane read was for, if its pane still waits for that read:
     /// still there, and not owned by a newer one.
     pub(crate) fn awaited_read_location<'a>(

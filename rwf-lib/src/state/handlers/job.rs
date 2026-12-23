@@ -1468,82 +1468,15 @@ impl AppState {
                                 }
                             }
                         }
-                        crate::job::JobKind::CollectJumpCandidates { include_files, .. } => {
-                            if let crate::job::OpResult::Success(
-                                crate::job::SuccessData::JumpCandidates(new_candidates),
-                            ) = result
-                            {
-                                let include_files = *include_files;
-                                let job_id_val = *job_id;
-                                for dialog in self.dialogs.stack.iter_mut().rev() {
-                                    let matched = match &dialog.content {
-                                        crate::dialog::DialogContent::JumpToFile(
-                                            crate::dialog::JumpToFileDialog {
-                                                loading_job_id,
-                                                ..
-                                            },
-                                        ) => *loading_job_id == Some(job_id_val),
-                                        crate::dialog::DialogContent::JumpToPath(
-                                            crate::dialog::JumpToPathDialog {
-                                                loading_job_id,
-                                                ..
-                                            },
-                                        ) => !include_files && *loading_job_id == Some(job_id_val),
-                                        _ => false,
-                                    };
-                                    if matched {
-                                        match &mut dialog.content {
-                                            crate::dialog::DialogContent::JumpToFile(
-                                                crate::dialog::JumpToFileDialog {
-                                                    candidates,
-                                                    suggestions,
-                                                    dir_paths,
-                                                    loading_job_id,
-                                                    query,
-                                                    ..
-                                                },
-                                            ) => {
-                                                let mut seen: std::collections::HashSet<String> =
-                                                    candidates.iter().cloned().collect();
-                                                for (c, is_dir) in new_candidates {
-                                                    if seen.insert(c.clone()) {
-                                                        candidates.push(c.clone());
-                                                        if *is_dir {
-                                                            dir_paths.insert(c.clone());
-                                                        }
-                                                    }
-                                                }
-                                                *loading_job_id = None;
-                                                *suggestions = crate::dialog::filter_jump_to_file_suggestions(candidates, query);
-                                                result_obj.ui_changed = true;
-                                            }
-                                            crate::dialog::DialogContent::JumpToPath(
-                                                crate::dialog::JumpToPathDialog {
-                                                    candidates,
-                                                    suggestions,
-                                                    loading_job_id,
-                                                    query,
-                                                    ..
-                                                },
-                                            ) => {
-                                                let mut seen: std::collections::HashSet<String> =
-                                                    candidates.iter().cloned().collect();
-                                                // JumpToPath collects directories only, so the
-                                                // flag carries no information here.
-                                                for (c, _is_dir) in new_candidates {
-                                                    if seen.insert(c.clone()) {
-                                                        candidates.push(c.clone());
-                                                    }
-                                                }
-                                                *loading_job_id = None;
-                                                *suggestions = crate::dialog::filter_jump_to_path_suggestions(candidates, query);
-                                                result_obj.ui_changed = true;
-                                            }
-                                            _ => {}
-                                        }
-                                        break;
-                                    }
-                                }
+                        crate::job::JobKind::CollectJumpCandidates { .. } => {
+                            let found = match result {
+                                crate::job::OpResult::Success(
+                                    crate::job::SuccessData::JumpCandidates(found),
+                                ) => Some(found.as_slice()),
+                                _ => None,
+                            };
+                            if self.finish_jump_collection(*job_id, found) {
+                                result_obj.ui_changed = true;
                             }
                         }
                         crate::job::JobKind::DetectFileType { path, purpose } => {
@@ -2117,6 +2050,7 @@ impl AppState {
             Transition::AcknowledgeCancel { job_id } => {
                 self.jobs.acknowledge_cancel(*job_id);
                 self.forget_cancelled_poll(*job_id);
+                self.finish_jump_collection(*job_id, None);
                 // The background list must hear about it too. Before pane reads were
                 // registered there this only left the odd cancelled copy "active"; now
                 // every read superseded by navigation would spin its tab forever.

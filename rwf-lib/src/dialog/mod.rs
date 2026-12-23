@@ -74,7 +74,7 @@ pub use history_dialog::HistoryDialogContent;
 pub use input::{validate_new_entry_name, InputDialog};
 pub use job_manager::JobManagerContent;
 pub use jump_to_file::JumpToFileDialog;
-pub use jump_to_path::JumpToPathDialog;
+pub use jump_to_path::{JumpDepth, JumpToPathDialog};
 pub use multiline_input::MultiLineInputDialog;
 pub use open_with_picker::OpenWithPickerDialog;
 pub use operation_report::OperationReportDialogContent;
@@ -841,19 +841,71 @@ impl Dialog {
         }
     }
 
+    /// Move the search depth of a jump dialog by one level.
+    ///
+    /// Returns `None` for other dialogs and at either end. Otherwise the title is
+    /// updated and the returned walk parameters are for the caller to start.
+    pub fn step_jump_depth(&mut self, deeper: bool) -> Option<JumpWalk> {
+        let (name, root, include_files, depth, loading_job_id) = match &mut self.content {
+            DialogContent::JumpToPath(d) => (
+                "Jump to Directory",
+                &d.search_root,
+                false,
+                &mut d.depth,
+                d.loading_job_id,
+            ),
+            DialogContent::JumpToFile(d) => (
+                "Jump to File",
+                &d.search_root,
+                true,
+                &mut d.depth,
+                d.loading_job_id,
+            ),
+            _ => return None,
+        };
+        if !depth.step(deeper) {
+            return None;
+        }
+        let walk = JumpWalk {
+            root: root.clone(),
+            include_files,
+            depth: *depth,
+            previous_job_id: loading_job_id,
+        };
+        self.title = jump_title(name, walk.depth.depth);
+        Some(walk)
+    }
+
+    /// Record which job's results the jump dialog is now waiting for.
+    pub fn set_jump_loading_job(&mut self, job_id: JobId) {
+        match &mut self.content {
+            DialogContent::JumpToPath(d) => d.loading_job_id = Some(job_id),
+            DialogContent::JumpToFile(d) => d.loading_job_id = Some(job_id),
+            _ => {}
+        }
+    }
+
     /// Create a Jump to Directory dialog with pre-fetched candidates
-    pub fn jump_to_path(search_root: String, candidates: Vec<String>) -> Self {
+    pub fn jump_to_path(search_root: String, candidates: Vec<String>, depth: usize) -> Self {
         Self {
-            title: "Jump to Directory".to_string(),
-            content: DialogContent::JumpToPath(JumpToPathDialog::new(search_root, candidates)),
+            title: jump_title("Jump to Directory", depth),
+            content: DialogContent::JumpToPath(JumpToPathDialog::new(
+                search_root,
+                candidates,
+                depth,
+            )),
         }
     }
 
     /// Create a Jump to File dialog with pre-fetched candidates (files + dirs)
-    pub fn jump_to_file(search_root: String, candidates: Vec<String>) -> Self {
+    pub fn jump_to_file(search_root: String, candidates: Vec<String>, depth: usize) -> Self {
         Self {
-            title: "Jump to File".to_string(),
-            content: DialogContent::JumpToFile(JumpToFileDialog::new(search_root, candidates)),
+            title: jump_title("Jump to File", depth),
+            content: DialogContent::JumpToFile(JumpToFileDialog::new(
+                search_root,
+                candidates,
+                depth,
+            )),
         }
     }
 
@@ -2073,6 +2125,20 @@ impl DialogContent {
             _ => None,
         }
     }
+}
+
+/// The disk walk a jump dialog needs after its depth changed.
+#[derive(Debug, Clone)]
+pub struct JumpWalk {
+    pub root: String,
+    pub include_files: bool,
+    pub depth: JumpDepth,
+    /// Walk still running for the old depth, to be cancelled
+    pub previous_job_id: Option<JobId>,
+}
+
+fn jump_title(name: &str, depth: usize) -> String {
+    format!("{name} [depth {depth}]")
 }
 
 /// AND-filter paths: all whitespace-split tokens must appear as case-insensitive substrings.
