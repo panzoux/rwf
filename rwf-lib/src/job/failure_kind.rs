@@ -213,6 +213,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_directory_that_stops_responding_is_classified_as_timed_out() {
+        let limit = std::time::Duration::from_secs(30);
+        let unanswered = crate::backend::local_read_limit::Unanswered::TimedOut(limit);
+        assert_eq!(
+            FailureKind::classify(&format!(
+                "Failed to read directory /mnt/share: {unanswered}"
+            )),
+            FailureKind::TimedOut
+        );
+    }
+
     /// The reported bug: a Japanese Windows message matched nothing and every failure
     /// became "Operation Failed".
     #[cfg(windows)]

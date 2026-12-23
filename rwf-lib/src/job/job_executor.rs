@@ -338,7 +338,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 let search = tokio::task::spawn_blocking(move || {
                     crate::session::nearest_existing_ancestor(&requested)
                 });
-                let found = match crate::backend::local::bounded(
+                let found = match crate::backend::local_read_limit::bounded(
                     Some(FALLBACK_SEARCH_LIMIT),
                     &spec.cancel_token,
                     search,

@@ -2,73 +2,19 @@
 //!
 //! This module implements the FilesystemBackend trait for local filesystem operations.
 
+use super::local_read_limit::ReadLimit;
 use crate::backend::FilesystemBackend;
 use crate::model::{AttributeChange, FileEntry, LinkCreateKind, Location, TimestampChange};
 use anyhow::{bail, Context, Result};
-use std::future::Future;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-/// Why [`bounded`] gave up on a filesystem call.
-#[derive(Debug)]
-pub(crate) enum Unanswered {
-    /// Nothing came back within the limit.
-    TimedOut(Duration),
-    /// The job was cancelled while waiting.
-    Cancelled,
-}
-
-impl std::fmt::Display for Unanswered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            // "timed out" is what `FailureKind::classify` recognises.
-            Self::TimedOut(limit) if limit.subsec_nanos() == 0 => {
-                write!(f, "timed out: no response for {} s", limit.as_secs())
-            }
-            Self::TimedOut(limit) => {
-                write!(f, "timed out: no response for {} ms", limit.as_millis())
-            }
-            Self::Cancelled => write!(f, "Operation cancelled"),
-        }
-    }
-}
-
-impl std::error::Error for Unanswered {}
-
-/// Await a filesystem call, giving up after `limit` (`None`: never) or as soon as the
-/// job is cancelled. The OS call itself cannot be stopped: it stays on its blocking
-/// thread until the system answers, but the worker is free again.
-pub(crate) async fn bounded<F: Future>(
-    limit: Option<Duration>,
-    cancel_token: &CancellationToken,
-    future: F,
-) -> std::result::Result<F::Output, Unanswered> {
-    let answer = async {
-        match limit {
-            Some(limit) => tokio::time::timeout(limit, future)
-                .await
-                .map_err(|_| Unanswered::TimedOut(limit)),
-            None => Ok(future.await),
-        }
-    };
-    tokio::select! {
-        biased;
-        _ = cancel_token.cancelled() => Err(Unanswered::Cancelled),
-        answered = answer => answered,
-    }
-}
-
-/// How long one step of a directory listing may stay unanswered unless configured
-/// otherwise (`DirectoryReadTimeoutMs`).
-const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// Local filesystem backend
 pub struct LocalFilesystemBackend {
     buffer_size: usize,
-    /// Longest silence a directory listing waits through; `None` = no limit.
-    read_timeout: Option<Duration>,
+    read_limit: ReadLimit,
 }
 
 impl LocalFilesystemBackend {
@@ -76,7 +22,7 @@ impl LocalFilesystemBackend {
     pub fn new() -> Self {
         Self {
             buffer_size: 8192, // 8KB default buffer
-            read_timeout: Some(DEFAULT_READ_TIMEOUT),
+            read_limit: ReadLimit::default(),
         }
     }
 
@@ -91,38 +37,8 @@ impl LocalFilesystemBackend {
     /// Set how long `read_directory` waits for a single answer from the filesystem.
     /// The limit restarts with every entry, so a long listing is not cut off.
     pub fn with_read_timeout(mut self, limit: Option<Duration>) -> Self {
-        self.read_timeout = limit;
+        self.read_limit = ReadLimit(limit);
         self
-    }
-
-    /// One filesystem call of a directory listing, under the read limit.
-    async fn answer<T>(
-        &self,
-        cancel_token: &CancellationToken,
-        call: impl Future<Output = T>,
-    ) -> std::result::Result<T, Unanswered> {
-        bounded(self.read_timeout, cancel_token, call).await
-    }
-
-    /// Look through a link for display. After one timeout `follow` is cleared, so a
-    /// directory full of links to a dead host waits for it once, not once per link.
-    async fn follow_link<T>(
-        &self,
-        follow: &mut bool,
-        cancel_token: &CancellationToken,
-        call: impl Future<Output = std::io::Result<T>>,
-    ) -> Result<Option<T>> {
-        if !*follow {
-            return Ok(None);
-        }
-        match self.answer(cancel_token, call).await {
-            Ok(answered) => Ok(answered.ok()),
-            Err(Unanswered::TimedOut(_)) => {
-                *follow = false;
-                Ok(None)
-            }
-            Err(cancelled) => Err(cancelled.into()),
-        }
     }
 }
 
@@ -157,12 +73,14 @@ impl FilesystemBackend for LocalFilesystemBackend {
         let mut entries = Vec::new();
         let mut follow_links = true;
         let mut read_dir = self
+            .read_limit
             .answer(cancel_token, tokio::fs::read_dir(path))
             .await
             .with_context(unreadable)?
             .with_context(unreadable)?;
 
         while let Some(entry) = self
+            .read_limit
             .answer(cancel_token, read_dir.next_entry())
             .await
             .with_context(unreadable)?
@@ -180,6 +98,7 @@ impl FilesystemBackend for LocalFilesystemBackend {
             // reparse points — critical on Windows where DirEntry::metadata() also
             // doesn't follow, but symlink_metadata() lets us call is_symlink() reliably.
             let sym_meta = self
+                .read_limit
                 .answer(cancel_token, tokio::fs::symlink_metadata(&entry_path))
                 .await
                 .with_context(unreadable)?
@@ -199,6 +118,7 @@ impl FilesystemBackend for LocalFilesystemBackend {
                     // Follow the link to get the target's real metadata for display.
                     // If the target is missing (broken link), fall back to symlink's own values.
                     let followed = self
+                        .read_limit
                         .follow_link(
                             &mut follow_links,
                             cancel_token,
@@ -214,6 +134,7 @@ impl FilesystemBackend for LocalFilesystemBackend {
                         .unwrap_or_else(SystemTime::now);
 
                     let raw_target = self
+                        .read_limit
                         .follow_link(
                             &mut follow_links,
                             cancel_token,
@@ -1131,73 +1052,7 @@ fn is_hidden(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::failure_kind::FailureKind;
     use tempfile::TempDir;
-
-    async fn never_answers(limit: Option<Duration>, cancel: &CancellationToken) -> Unanswered {
-        match bounded(limit, cancel, std::future::pending::<()>()).await {
-            Ok(()) => panic!("a pending future cannot answer"),
-            Err(unanswered) => unanswered,
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_call_that_never_answers_times_out() {
-        let limit = Some(Duration::from_secs(30));
-
-        let unanswered = never_answers(limit, &CancellationToken::new()).await;
-
-        assert_eq!(unanswered.to_string(), "timed out: no response for 30 s");
-        let message = format!("Failed to read directory /mnt/share: {unanswered}");
-        assert_eq!(FailureKind::classify(&message), FailureKind::TimedOut);
-    }
-
-    #[tokio::test]
-    async fn cancelling_releases_a_call_that_never_answers() {
-        let cancel = CancellationToken::new();
-        let canceller = cancel.clone();
-        tokio::spawn(async move { canceller.cancel() });
-
-        let unanswered = tokio::time::timeout(Duration::from_secs(1), never_answers(None, &cancel))
-            .await
-            .expect("cancellation returns at once");
-
-        assert!(matches!(unanswered, Unanswered::Cancelled));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn no_limit_never_times_out() {
-        let cancel = CancellationToken::new();
-
-        let waited =
-            tokio::time::timeout(Duration::from_secs(24 * 3600), never_answers(None, &cancel))
-                .await;
-
-        assert!(waited.is_err(), "still waiting after a day");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn links_are_not_followed_again_after_one_timeout() {
-        let backend = LocalFilesystemBackend::new();
-        let cancel = CancellationToken::new();
-        let mut follow = true;
-
-        let first = backend
-            .follow_link(
-                &mut follow,
-                &cancel,
-                std::future::pending::<std::io::Result<()>>(),
-            )
-            .await;
-        assert!(matches!(first, Ok(None)), "shown like a broken link");
-        assert!(!follow);
-
-        // Even one that would answer: the listing no longer asks.
-        let second = backend
-            .follow_link(&mut follow, &cancel, std::future::ready(Ok(())))
-            .await;
-        assert!(matches!(second, Ok(None)));
-    }
 
     #[tokio::test]
     async fn a_directory_that_answers_lists_under_a_time_limit() {
