@@ -1310,10 +1310,6 @@ impl App {
                     return true;
                 }
                 crate::ui::dialog::DialogAction::Confirm => {
-                    let is_function_menu = matches!(
-                        &dialog.content,
-                        rwf_lib::dialog::DialogContent::CustomFunctionMenu { .. }
-                    );
                     let mut should_pop = true;
                     match &mut dialog.content {
                         rwf_lib::dialog::DialogContent::FileConflict(
@@ -1500,17 +1496,6 @@ impl App {
                     }
                     if should_pop {
                         self.state.dialogs.pop();
-                    }
-                    // Confirming a menu item also closes the underlying CustomFunctionSelector
-                    if is_function_menu {
-                        if let Some(d) = self.state.dialogs.current() {
-                            if matches!(
-                                &d.content,
-                                rwf_lib::dialog::DialogContent::CustomFunctionSelector { .. }
-                            ) {
-                                self.state.dialogs.pop();
-                            }
-                        }
                     }
                     return true;
                 }
@@ -5045,5 +5030,208 @@ mod diagnostic_stop_tests {
         app.request_diagnostic_stop();
         assert!(app.pending_diag_report);
         assert!(app.state.dialogs.is_empty());
+    }
+}
+
+/// `Enter` on a menu-type function in the selector closed the dialog without opening the
+/// menu: `handle_dialog_input` confirmed before the selector's own handler could answer
+/// `OpenMenu`. These go through `App::handle_key_event` because the handler alone was right.
+#[cfg(test)]
+mod custom_function_selector_menu_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use rwf_lib::custom_function::CustomFunction;
+    use rwf_lib::dialog::{Dialog, DialogContent};
+
+    // Not names a real config would hold: `AppState::new` loads the developer's own
+    // custom_functions.json and lookup takes the first match.
+    const PLAIN: &str = "rwf test selector plain";
+    const ASKS: &str = "rwf test selector asks";
+    const MENU: &str = "rwf test selector menu";
+    const SUBMENU: &str = "rwf test selector submenu";
+
+    fn function(json: serde_json::Value) -> CustomFunction {
+        serde_json::from_value(json).expect("custom function")
+    }
+
+    /// The selector is open with the first function highlighted.
+    fn app_with_selector() -> App {
+        let functions = vec![
+            function(serde_json::json!({ "Name": PLAIN, "ClipText": "plain text" })),
+            function(serde_json::json!({ "Name": ASKS, "Command": "echo $I\"Your name\"" })),
+            function(serde_json::json!({ "Name": MENU, "Menu": [
+                { "Name": "plain", "Action": PLAIN },
+                { "Name": "asks", "Action": ASKS },
+                { "Name": "submenu", "Action": SUBMENU },
+                { "Name": "delete", "Action": "DeleteFile" },
+            ]})),
+            function(serde_json::json!({ "Name": SUBMENU, "Menu": [
+                { "Name": "plain", "Action": PLAIN },
+            ]})),
+        ];
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.custom_functions.extend(functions.clone());
+        state
+            .dialogs
+            .push(Dialog::custom_function_selector(functions));
+        App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default())
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut release = KeyEvent::new(code, KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        app.handle_key_event(release);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    /// Opens `MENU` from the selector and highlights its item number `item`.
+    fn open_menu_at(app: &mut App, item: usize) {
+        press(app, KeyCode::Down);
+        press(app, KeyCode::Down);
+        press(app, KeyCode::Enter);
+        assert_eq!(open_menu(app), Some(MENU));
+        for _ in 0..item {
+            press(app, KeyCode::Down);
+        }
+    }
+
+    /// Title of the menu on top of the stack.
+    fn open_menu(app: &App) -> Option<&str> {
+        let top = app.state.dialogs.current()?;
+        matches!(top.content, DialogContent::CustomFunctionMenu(_)).then_some(top.title.as_str())
+    }
+
+    fn titles(app: &App) -> Vec<&str> {
+        app.state
+            .dialogs
+            .stack
+            .iter()
+            .map(|d| d.title.as_str())
+            .collect()
+    }
+
+    fn clip_jobs(app: &App) -> usize {
+        app.pending_job_submission
+            .iter()
+            .filter(|j| matches!(&j.kind, JobKind::SetClipboard { text } if text == "plain text"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn enter_opens_the_menu() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+    }
+
+    #[tokio::test]
+    async fn enter_opens_the_menu_of_the_filtered_match() {
+        let mut app = app_with_selector();
+        type_text(&mut app, "submenu");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(open_menu(&app), Some(SUBMENU), "stack: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn esc_in_the_menu_closes_the_whole_stack() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn choosing_a_menu_item_runs_it_and_closes_the_whole_stack() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_that_opens_a_dialog_leaves_only_that_dialog() {
+        let mut app = app_with_selector();
+        app.state.config.trash.confirm_before_move = true;
+        let path = std::path::PathBuf::from("rwf-test-never-created");
+        let pane = app.state.active_pane_mut();
+        pane.entries = vec![rwf_lib::model::FileEntry {
+            name: "rwf-test-never-created".to_string(),
+            location: rwf_lib::model::Location::Local(path),
+            size: 0,
+            calculated_size: None,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            is_dir: false,
+            is_hidden: false,
+            marked: false,
+            is_symlink: false,
+            link_target: None,
+            link_kind: None,
+        }];
+        pane.cursor = 0;
+        open_menu_at(&mut app, 3);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.dialogs.stack.len(), 1, "{:?}", titles(&app));
+        assert!(matches!(
+            app.state.dialogs.current().map(|d| &d.content),
+            Some(DialogContent::DeleteConfirm(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_that_needs_input_asks_for_it() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 1);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(titles(&app), ["Custom Function Input"]);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_naming_a_menu_opens_it() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 2);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(titles(&app), [SUBMENU]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn enter_still_runs_an_ordinary_function() {
+        let mut app = app_with_selector();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn enter_still_asks_for_the_input_of_an_input_function() {
+        let mut app = app_with_selector();
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            titles(&app).last(),
+            Some(&"Custom Function Input"),
+            "{:?}",
+            titles(&app)
+        );
+        type_text(&mut app, "rwf");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+        assert!(
+            app.state.jobs.active.values().any(|j| matches!(
+                &j.spec.kind,
+                JobKind::ExecuteCustomFunction { command, .. } if command.contains("rwf")
+            )),
+            "the command must run with the typed text"
+        );
     }
 }

@@ -1165,6 +1165,9 @@ pub fn handle_dialog_input(
             // Phase 7.17: Enter inserts a newline here, not confirm — the
             // dedicated handler below owns Enter/Ctrl+Enter/Esc. Don't return
             // here, let it be handled below.
+        } else if let DialogContent::CustomFunctionSelector { .. } = &dialog.content {
+            // Enter opens the menu of a menu-type function and confirms any
+            // other: only the dedicated handler below knows which.
         } else {
             return DialogAction::Confirm;
         }

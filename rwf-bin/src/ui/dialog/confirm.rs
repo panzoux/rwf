@@ -937,14 +937,23 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 items,
                 selected_index,
             }) => {
-                let items = items.clone();
-                let idx = *selected_index;
-                if let Some(item) = items.get(idx) {
-                    if item.is_selectable() {
-                        return resolve_menu_item_action(state, &item.action);
-                    }
+                let action = items
+                    .get(*selected_index)
+                    .filter(|item| item.is_selectable())
+                    .map(|item| item.action.clone());
+                // Close the menu, and the selector it was opened from, before running
+                // the item: the action may push a dialog of its own (delete
+                // confirmation, `$I` prompt, another menu), which app.rs would
+                // otherwise pop in place of this menu.
+                state.dialogs.pop();
+                if matches!(
+                    state.dialogs.current().map(|d| &d.content),
+                    Some(DialogContent::CustomFunctionSelector(_))
+                ) {
+                    state.dialogs.pop();
                 }
-                return None;
+                state.suppress_next_dialog_pop = true;
+                return resolve_menu_item_action(state, &action?);
             }
             DialogContent::Confirmation(ActionConfirmDialog { action, .. }) => match action {
                 ConfirmableAction::ReloadConfig => {
@@ -1007,7 +1016,8 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
 }
 
 /// Resolve a menu item's `Action` string to a job spec.
-/// First tries built-in action names, then looks up a custom function by name.
+/// First tries built-in action names, then invokes the custom function of that name.
+/// May push a dialog instead (confirmation, `$I` prompt, nested menu).
 fn resolve_menu_item_action(
     state: &mut rwf_lib::AppState,
     action_name: &str,
@@ -1026,33 +1036,23 @@ fn resolve_menu_item_action(
         _ => None,
     };
 
-    if let Some(action) = builtin {
-        let transitions = rwf_lib::input::action_to_transitions(state, &action);
-        for t in transitions {
-            let result = rwf_lib::state::update_state(state, t);
-            // Collect logs and reload-keybindings flag into staging fields on AppState
-            state
-                .pending_confirmation_logs
-                .extend(result.task_panel_logs);
-            if result.reload_keybindings {
-                state.confirmation_needs_keybinding_reload = true;
-            }
-            if let Some(job) = result.jobs_to_start.into_iter().next() {
-                return Some(job);
-            }
+    let transitions = match builtin {
+        Some(action) => rwf_lib::input::action_to_transitions(state, &action),
+        None => vec![rwf_lib::state::Transition::InvokeCustomFunctionByName {
+            name: action_name.to_string(),
+        }],
+    };
+    for t in transitions {
+        let result = rwf_lib::state::update_state(state, t);
+        // Collect logs and reload-keybindings flag into staging fields on AppState
+        state
+            .pending_confirmation_logs
+            .extend(result.task_panel_logs);
+        if result.reload_keybindings {
+            state.confirmation_needs_keybinding_reload = true;
         }
-        return None;
-    }
-
-    // Fall back: find by custom function name and execute its command
-    let func = state
-        .custom_functions
-        .iter()
-        .find(|f| f.name == action_name)
-        .cloned();
-    if let Some(func) = func {
-        if let CustomFunctionOutcome::Job(job) = state.custom_function_job(&func, None) {
-            return Some(*job);
+        if let Some(job) = result.jobs_to_start.into_iter().next() {
+            return Some(job);
         }
     }
     None
