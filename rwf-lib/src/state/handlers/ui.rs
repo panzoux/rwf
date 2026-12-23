@@ -309,30 +309,10 @@ impl AppState {
                                 Transition::SetFileMask { pane, mask },
                             ));
                         }
-                        crate::dialog::DialogContent::DriveSelection(
-                            crate::dialog::DriveSelectionDialog {
-                                drives,
-                                selected_index,
-                                filter,
-                                ..
-                            },
-                        ) => {
-                            let lower = filter.to_lowercase();
-                            let filtered: Vec<&crate::model::drive::DriveInfo> =
-                                if filter.is_empty() {
-                                    drives.iter().collect()
-                                } else {
-                                    drives
-                                        .iter()
-                                        .filter(|d| {
-                                            d.display_label().to_lowercase().contains(&lower)
-                                                || d.path.to_lowercase().contains(&lower)
-                                        })
-                                        .collect()
-                                };
-                            if let Some(drive) = filtered.get(*selected_index) {
+                        crate::dialog::DialogContent::DriveSelection(d) => {
+                            if let Some(index) = d.selected_drive(&self.search) {
                                 let location = crate::model::Location::Local(
-                                    std::path::PathBuf::from(&drive.path),
+                                    std::path::PathBuf::from(&d.drives[index].path),
                                 );
                                 let pane = self.ui.active_pane;
                                 self.dialogs.pop();
@@ -342,24 +322,15 @@ impl AppState {
                                 ));
                             }
                         }
-                        crate::dialog::DialogContent::RegisteredFolderSelector(
-                            crate::dialog::RegisteredFolderSelectorContent {
-                                selected_index, ..
-                            },
-                        ) => {
-                            let folder_index = *selected_index;
-                            if self.active_pane().marking.count() > 0 {
+                        crate::dialog::DialogContent::RegisteredFolderSelector(d) => {
+                            if let Some(folder_index) = d.selected_folder(&self.search) {
+                                let transition = if self.active_pane().marking.count() > 0 {
+                                    Transition::MoveToRegisteredFolder { folder_index }
+                                } else {
+                                    Transition::NavigateToRegisteredFolder { folder_index }
+                                };
                                 self.dialogs.pop();
-                                return Some(update_state(
-                                    self,
-                                    Transition::MoveToRegisteredFolder { folder_index },
-                                ));
-                            } else {
-                                self.dialogs.pop();
-                                return Some(update_state(
-                                    self,
-                                    Transition::NavigateToRegisteredFolder { folder_index },
-                                ));
+                                return Some(update_state(self, transition));
                             }
                         }
                         _ => {}

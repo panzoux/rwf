@@ -31,6 +31,8 @@ mod operation_report;
 mod pattern_rename;
 mod read_failure;
 mod registered_folder;
+#[cfg(test)]
+mod search_box_tests;
 mod simple_rename;
 #[cfg(test)]
 mod snapshot_tests;
@@ -343,8 +345,8 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             loading_job_id,
             ..
         }) => {
-            // list (+ "listing drives…") + hint(1) + search(1)
-            (drives.len() as u16 + 2 + u16::from(loading_job_id.is_some())).max(6)
+            // search(1) + separator(1) + list (+ "listing drives…") + hint(1)
+            (drives.len() as u16 + 3 + u16::from(loading_job_id.is_some())).max(7)
         }
         DialogContent::TrashBrowser(TrashBrowserDialog { records, .. }) => {
             // list + restore-destination(1) + hint(1)
@@ -357,14 +359,14 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             folders,
             ..
         }) => {
-            // list + hint(1) + search(1)
-            (folders.len() as u16 + 2).max(6)
+            // search(1) + separator(1) + list + hint(1)
+            (folders.len() as u16 + 3).max(7)
         }
         DialogContent::CustomFunctionSelector(CustomFunctionSelectorContent {
             functions, ..
         }) => {
-            // list + hint(1) + filter(1)
-            (functions.len() as u16 + 2).max(6)
+            // search(1) + separator(1) + list + hint(1)
+            (functions.len() as u16 + 3).max(7)
         }
         DialogContent::CustomFunctionMenu(CustomFunctionMenuDialog { items, .. }) => {
             // items + hint(1)
@@ -563,7 +565,8 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             64u16.max(w80).min(screen_width.saturating_sub(2)).max(40)
         }
         DialogContent::DriveSelection(_) | DialogContent::RegisteredFolderSelector(_) => {
-            60u16.min(screen_width.saturating_sub(2)).max(40)
+            // Wide enough for the drive dialog's 61-column hint.
+            68u16.min(screen_width.saturating_sub(2)).max(40)
         }
         DialogContent::CustomFunctionSelector { .. } => ((screen_width * 70) / 100)
             .max(50)
@@ -827,20 +830,8 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
             };
             render_history_dialog(frame, content_area, entries, selected, current_pos);
         }
-        DialogContent::DriveSelection(DriveSelectionDialog {
-            drives,
-            selected_index,
-            filter,
-            loading_job_id,
-        }) => {
-            render_drive_selection_dialog(
-                frame,
-                content_area,
-                drives,
-                *selected_index,
-                filter,
-                loading_job_id.is_some(),
-            );
+        DialogContent::DriveSelection(selector) => {
+            render_drive_selection_dialog(frame, content_area, selector, &state.search);
         }
         DialogContent::TrashBrowser(TrashBrowserDialog {
             records,
@@ -851,33 +842,11 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
         DialogContent::OperationReportView(content) => {
             render_operation_report_dialog(frame, content_area, content);
         }
-        DialogContent::RegisteredFolderSelector(RegisteredFolderSelectorContent {
-            folders,
-            selected_index,
-            filter,
-        }) => {
-            render_registered_folder_selector(
-                frame,
-                content_area,
-                folders,
-                *selected_index,
-                filter,
-            );
+        DialogContent::RegisteredFolderSelector(selector) => {
+            render_registered_folder_selector(frame, content_area, selector, &state.search);
         }
-        DialogContent::CustomFunctionSelector(CustomFunctionSelectorContent {
-            functions,
-            selected_index,
-            filter,
-            origins,
-        }) => {
-            render_custom_function_selector(
-                frame,
-                content_area,
-                functions,
-                origins,
-                *selected_index,
-                filter,
-            );
+        DialogContent::CustomFunctionSelector(selector) => {
+            render_custom_function_selector(frame, content_area, selector, &state.search);
         }
         DialogContent::CustomFunctionMenu(CustomFunctionMenuDialog {
             items,
@@ -909,7 +878,6 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
         }
         DialogContent::JumpToPath(JumpToPathDialog {
             query,
-            cursor_pos,
             suggestions,
             selected_index,
             loading_job_id,
@@ -919,7 +887,6 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
                 frame,
                 content_area,
                 query,
-                *cursor_pos,
                 suggestions,
                 *selected_index,
                 loading_job_id.is_some(),
@@ -1038,6 +1005,7 @@ pub fn render_dialog(frame: &mut Frame, dialog: &Dialog, state: &rwf_lib::AppSta
                 active_tab,
                 *scroll_pos,
                 language,
+                &state.search,
             );
         }
         DialogContent::DeleteConfirm(DeleteConfirmDialog {
@@ -1278,13 +1246,13 @@ pub fn handle_dialog_input(
 
     // Help dialog — full input handler
     if let DialogContent::Help(d) = &mut dialog.content {
-        return help::handle_input(d, key);
+        return help::handle_input(d, key, search);
     }
 
     // HistoryDialog — Up/Down/j/k: navigate, Tab/Left/Right/h/l: switch pane, Enter: jump, Esc: cancel
     // DriveSelection dialog — incremental search + arrow navigation
     if let DialogContent::DriveSelection(d) = &mut dialog.content {
-        return drive_selection::handle_input(d, key);
+        return drive_selection::handle_input(d, key, search);
     }
 
     // TrashBrowser — Up/Down/Home/End navigate, Enter confirms restore
@@ -1310,7 +1278,7 @@ pub fn handle_dialog_input(
 
     // CustomFunctionSelector — incremental search + arrow navigation
     if let DialogContent::CustomFunctionSelector(d) = &mut dialog.content {
-        return custom_function::handle_selector_input(d, key);
+        return custom_function::handle_selector_input(d, key, search);
     }
 
     // ContextMenu — arrow navigation (skip separators)
@@ -1330,7 +1298,7 @@ pub fn handle_dialog_input(
 
     // RegisteredFolderSelector — incremental search + arrow navigation
     if let DialogContent::RegisteredFolderSelector(d) = &mut dialog.content {
-        return registered_folder::handle_input(d, key);
+        return registered_folder::handle_input(d, key, search);
     }
 
     if matches!(&dialog.content, DialogContent::HistoryDialog(_)) {

@@ -13,6 +13,7 @@ use super::common::{DIALOG_DIM, DIALOG_INPUT, DIALOG_SELECTED, DIALOG_TEXT};
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::JumpToPathDialog;
 
+use super::frame::{hit_status, render_search_box};
 use super::DialogAction;
 
 /// Handle key input: text input + AND-filter suggestions + arrow navigation.
@@ -114,7 +115,6 @@ pub(super) fn render_jump_to_path_dialog(
     frame: &mut Frame,
     area: Rect,
     query: &str,
-    cursor_pos: usize,
     suggestions: &[String],
     selected_index: usize,
     is_loading: bool,
@@ -122,7 +122,6 @@ pub(super) fn render_jump_to_path_dialog(
     let base_style = DIALOG_TEXT;
     let selected_style = DIALOG_SELECTED.add_modifier(Modifier::BOLD);
     let hint_style = DIALOG_DIM;
-    let input_style = DIALOG_INPUT;
     let sep_style = DIALOG_DIM;
     let preview_style = DIALOG_INPUT;
 
@@ -134,33 +133,11 @@ pub(super) fn render_jump_to_path_dialog(
     let item_width = area.width.saturating_sub(4) as usize;
 
     // ── Row 0: input field + hit count ────────────────────────────────────
-    let status = if is_loading {
-        if suggestions.is_empty() {
-            "searching…".to_string()
-        } else {
-            format!("{}+ hits", suggestions.len())
-        }
-    } else if suggestions.is_empty() {
-        "No match".to_string()
-    } else {
-        format!("{} hits", suggestions.len())
-    };
-    let status_width: u16 = 10;
-    let input_width = area.width.saturating_sub(status_width + 3).max(4);
-    // Horizontal scroll: show the end of the query when cursor is near it
-    let q_chars: Vec<char> = query.chars().collect();
-    let visible_chars = input_width as usize;
-    let scroll = cursor_pos.saturating_sub(visible_chars);
-    let visible_query: String = q_chars.iter().skip(scroll).take(visible_chars).collect();
-    let input_text = format!("{:<width$}", visible_query, width = visible_chars);
-    frame.render_widget(
-        Paragraph::new(input_text).style(input_style),
-        Rect::new(area.x + 1, area.y, input_width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("{:>width$}", status, width = status_width as usize))
-            .style(base_style),
-        Rect::new(area.x + 1 + input_width, area.y, status_width, 1),
+    render_search_box(
+        frame,
+        Rect::new(area.x + 1, area.y, area.width.saturating_sub(3), 1),
+        query,
+        &hit_status(suggestions.len(), is_loading),
     );
 
     // ── Row 1: separator ──────────────────────────────────────────────────
@@ -228,9 +205,4 @@ pub(super) fn render_jump_to_path_dialog(
         Paragraph::new("↑↓:select  Enter:jump  Esc:cancel  S-←→:depth  ^K:clear").style(hint_style),
         Rect::new(area.x + 2, hint_y, item_width as u16, 1),
     );
-
-    // ── Cursor rendering on input row ─────────────────────────────────────
-    let cursor_x_in_visible = cursor_pos.saturating_sub(scroll);
-    let cursor_screen_x = (area.x + 1 + cursor_x_in_visible as u16).min(area.x + input_width);
-    frame.set_cursor_position((cursor_screen_x, area.y));
 }

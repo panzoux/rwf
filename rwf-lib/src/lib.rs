@@ -46,6 +46,8 @@ pub mod volume_info;
 pub mod worker_pool;
 
 #[cfg(test)]
+mod dialog_filter_tests;
+#[cfg(test)]
 pub mod test_utils;
 
 #[cfg(test)]

@@ -1187,6 +1187,14 @@ impl Dialog {
     }
 }
 
+/// The entry of a filtered list that `selected_index` points at, kept inside the
+/// list when the index is past its end.
+fn highlighted(filtered: &[usize], selected_index: usize) -> Option<usize> {
+    filtered
+        .get(selected_index.min(filtered.len().saturating_sub(1)))
+        .copied()
+}
+
 impl DialogContent {
     /// Check if this dialog requires user input
     pub fn requires_input(&self) -> bool {

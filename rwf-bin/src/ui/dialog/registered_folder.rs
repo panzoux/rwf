@@ -9,31 +9,26 @@ use crate::ui::smart_truncate;
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::RegisteredFolderSelectorContent;
+use rwf_lib::model::SearchModel;
 
+use super::frame::{hit_status, render_selector_layout};
 use super::DialogAction;
 
 /// Handle key input: incremental search + arrow navigation.
 pub(super) fn handle_input(
     dialog: &mut RegisteredFolderSelectorContent,
     key: KeyEvent,
+    search: Option<&SearchModel>,
 ) -> DialogAction {
+    let fallback = SearchModel::new();
+    let search = search.unwrap_or(&fallback);
+    use crossterm::event::KeyCode;
+    let filtered_count = dialog.filtered_indices(search).len();
     let RegisteredFolderSelectorContent {
-        folders,
         selected_index,
         filter,
+        ..
     } = dialog;
-    use crossterm::event::KeyCode;
-    let filtered_count = if filter.is_empty() {
-        folders.len()
-    } else {
-        let lower = filter.to_lowercase();
-        folders
-            .iter()
-            .filter(|f| {
-                f.name.to_lowercase().contains(&lower) || f.path.to_lowercase().contains(&lower)
-            })
-            .count()
-    };
     match key.code {
         KeyCode::Esc => return DialogAction::Cancel,
         KeyCode::Enter => return DialogAction::Confirm,
@@ -82,65 +77,45 @@ pub(super) fn handle_input(
         }
         _ => {}
     }
+    let count = dialog.filtered_indices(search).len();
+    dialog.selected_index = dialog.selected_index.min(count.saturating_sub(1));
     DialogAction::None
 }
 
 pub(super) fn render_registered_folder_selector(
     frame: &mut Frame,
     area: Rect,
-    folders: &[rwf_lib::dialog::RegisteredFolder],
-    selected_index: usize,
-    filter: &str,
+    dialog: &RegisteredFolderSelectorContent,
+    search: &SearchModel,
 ) {
     let base_style = crate::ui::dialog::common::DIALOG_TEXT;
     let selected_style = crate::ui::dialog::common::DIALOG_SELECTED.add_modifier(Modifier::BOLD);
-    let hint_style = crate::ui::dialog::common::DIALOG_DIM;
 
-    let item_width = area.width.saturating_sub(4) as usize;
-
-    // Compute filtered list
-    let filtered: Vec<&rwf_lib::dialog::RegisteredFolder> = if filter.is_empty() {
-        folders.iter().collect()
-    } else {
-        let lower = filter.to_lowercase();
-        folders
-            .iter()
-            .filter(|f| {
-                f.name.to_lowercase().contains(&lower) || f.path.to_lowercase().contains(&lower)
-            })
-            .collect()
-    };
-
-    let clamped_sel = selected_index.min(filtered.len().saturating_sub(1));
-
-    // Hint line (second-to-last row) and search line (last row)
-    let hint_y = area.y + area.height.saturating_sub(2);
-    let search_y = area.y + area.height.saturating_sub(1);
-
-    frame.render_widget(
-        Paragraph::new("[Enter] Jump to folder [Delete] Remove selected [Esc] Cancel")
-            .style(hint_style),
-        Rect::new(area.x + 2, hint_y, item_width as u16, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("/{}", filter)).style(base_style),
-        Rect::new(area.x + 2, search_y, item_width as u16, 1),
+    let filtered = dialog.filtered_indices(search);
+    let selected = dialog.selected_folder(search);
+    let list = render_selector_layout(
+        frame,
+        area,
+        &dialog.filter,
+        &hit_status(filtered.len(), false),
+        "[Enter] Jump to folder [Delete] Remove selected [Esc] Cancel",
     );
 
-    // List area (all rows except hint + search)
-    let list_height = area.height.saturating_sub(2) as usize;
-    let scroll_start = if clamped_sel >= list_height {
-        clamped_sel + 1 - list_height
-    } else {
-        0
-    };
+    let item_width = usize::from(list.width);
+    let list_height = usize::from(list.height);
+    let selected_row = filtered
+        .iter()
+        .position(|&i| Some(i) == selected)
+        .unwrap_or(0);
+    let scroll_start = (selected_row + 1).saturating_sub(list_height);
 
-    for row in 0..list_height {
-        let fi = scroll_start + row;
-        if fi >= filtered.len() {
-            break;
-        }
-        let folder = filtered[fi];
+    for (row, &index) in filtered
+        .iter()
+        .skip(scroll_start)
+        .take(list_height)
+        .enumerate()
+    {
+        let folder = &dialog.folders[index];
         let label = if folder.name.is_empty() {
             smart_truncate(&folder.path, item_width.saturating_sub(2), "…")
         } else {
@@ -150,14 +125,14 @@ pub(super) fn render_registered_folder_selector(
                 "…",
             )
         };
-        let style = if fi == clamped_sel {
+        let style = if Some(index) == selected {
             selected_style
         } else {
             base_style
         };
         frame.render_widget(
             Paragraph::new(format!(" {}", label)).style(style),
-            Rect::new(area.x + 2, area.y + row as u16, item_width as u16, 1),
+            Rect::new(list.x, list.y + row as u16, list.width, 1),
         );
     }
 }
@@ -176,6 +151,7 @@ mod tests {
             handle_input(
                 &mut dialog,
                 KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                None,
             );
         }
         assert_eq!(dialog.filter, "jk");

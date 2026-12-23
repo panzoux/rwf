@@ -7,32 +7,28 @@ use ratatui::{layout::Rect, style::Modifier, widgets::Paragraph, Frame};
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::DriveSelectionDialog;
+use rwf_lib::model::SearchModel;
 
 use crate::ui::smart_truncate;
 
+use super::frame::{hit_status, render_selector_layout};
 use super::DialogAction;
 
 /// Handle key input: incremental search + arrow navigation.
-pub(super) fn handle_input(dialog: &mut DriveSelectionDialog, key: KeyEvent) -> DialogAction {
+pub(super) fn handle_input(
+    dialog: &mut DriveSelectionDialog,
+    key: KeyEvent,
+    search: Option<&SearchModel>,
+) -> DialogAction {
+    let fallback = SearchModel::new();
+    let search = search.unwrap_or(&fallback);
+    use crossterm::event::KeyCode;
+    let filtered_count = dialog.filtered_indices(search).len();
     let DriveSelectionDialog {
-        drives,
         selected_index,
         filter,
         ..
     } = dialog;
-    use crossterm::event::KeyCode;
-    let filtered_count = if filter.is_empty() {
-        drives.len()
-    } else {
-        let lower = filter.to_lowercase();
-        drives
-            .iter()
-            .filter(|d| {
-                d.display_label().to_lowercase().contains(&lower)
-                    || d.path.to_lowercase().contains(&lower)
-            })
-            .count()
-    };
     match key.code {
         KeyCode::Esc => return DialogAction::Cancel,
         KeyCode::Enter => return DialogAction::Confirm,
@@ -80,77 +76,56 @@ pub(super) fn handle_input(dialog: &mut DriveSelectionDialog, key: KeyEvent) -> 
         }
         _ => {}
     }
+    let count = dialog.filtered_indices(search).len();
+    dialog.selected_index = dialog.selected_index.min(count.saturating_sub(1));
     DialogAction::None
 }
 
 pub(super) fn render_drive_selection_dialog(
     frame: &mut Frame,
     area: Rect,
-    drives: &[rwf_lib::model::drive::DriveInfo],
-    selected_index: usize,
-    filter: &str,
-    loading: bool,
+    dialog: &DriveSelectionDialog,
+    search: &SearchModel,
 ) {
     let base_style = crate::ui::dialog::common::DIALOG_TEXT;
     let selected_style = crate::ui::dialog::common::DIALOG_SELECTED.add_modifier(Modifier::BOLD);
     let hint_style = crate::ui::dialog::common::DIALOG_DIM;
-    let search_style = crate::ui::dialog::common::DIALOG_TEXT;
+    let loading = dialog.loading_job_id.is_some();
 
-    let item_width = area.width.saturating_sub(4) as usize;
-
-    // Compute filtered list
-    let filtered: Vec<&rwf_lib::model::drive::DriveInfo> = if filter.is_empty() {
-        drives.iter().collect()
-    } else {
-        let lower = filter.to_lowercase();
-        drives
-            .iter()
-            .filter(|d| {
-                d.display_label().to_lowercase().contains(&lower)
-                    || d.path.to_lowercase().contains(&lower)
-            })
-            .collect()
-    };
-
-    let clamped_sel = selected_index.min(filtered.len().saturating_sub(1));
-
-    // Hint line (second-to-last row) and search line (last row)
-    let hint_y = area.y + area.height.saturating_sub(2);
-    let search_y = area.y + area.height.saturating_sub(1);
-
-    frame.render_widget(
-        Paragraph::new("Enter: go  Esc: cancel  ↑↓: select  Bksp: del char  ^K: clear")
-            .style(hint_style),
-        Rect::new(area.x + 2, hint_y, item_width as u16, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(format!("/{}", filter)).style(search_style),
-        Rect::new(area.x + 2, search_y, item_width as u16, 1),
+    let filtered = dialog.filtered_indices(search);
+    let selected = dialog.selected_drive(search);
+    let list = render_selector_layout(
+        frame,
+        area,
+        &dialog.filter,
+        &hit_status(filtered.len(), loading),
+        "Enter: go  Esc: cancel  ↑↓: select  Bksp: del char  ^K: clear",
     );
 
-    // List area (all rows except hint + search)
-    let list_height = area.height.saturating_sub(2) as usize;
-    let scroll_start = if clamped_sel >= list_height {
-        clamped_sel + 1 - list_height
-    } else {
-        0
-    };
+    let item_width = usize::from(list.width);
+    let list_height = usize::from(list.height);
+    let selected_row = filtered
+        .iter()
+        .position(|&i| Some(i) == selected)
+        .unwrap_or(0);
+    let scroll_start = (selected_row + 1).saturating_sub(list_height);
 
-    for row in 0..list_height {
-        let fi = scroll_start + row;
-        if fi >= filtered.len() {
-            break;
-        }
-        let drive = filtered[fi];
+    for (row, &index) in filtered
+        .iter()
+        .skip(scroll_start)
+        .take(list_height)
+        .enumerate()
+    {
+        let drive = &dialog.drives[index];
         let label = smart_truncate(&drive.display_label(), item_width.saturating_sub(2), "…");
-        let style = if fi == clamped_sel {
+        let style = if Some(index) == selected {
             selected_style
         } else {
             base_style
         };
         frame.render_widget(
             Paragraph::new(format!(" {}", label)).style(style),
-            Rect::new(area.x + 2, area.y + row as u16, item_width as u16, 1),
+            Rect::new(list.x, list.y + row as u16, list.width, 1),
         );
     }
 
@@ -161,7 +136,7 @@ pub(super) fn render_drive_selection_dialog(
         if row < list_height {
             frame.render_widget(
                 Paragraph::new("  listing drives…").style(hint_style),
-                Rect::new(area.x + 2, area.y + row as u16, item_width as u16, 1),
+                Rect::new(list.x, list.y + row as u16, list.width, 1),
             );
         }
     }
@@ -181,6 +156,7 @@ mod tests {
             handle_input(
                 &mut dialog,
                 KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                None,
             );
         }
         assert_eq!(dialog.filter, "jk");

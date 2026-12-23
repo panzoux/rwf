@@ -5,7 +5,7 @@
 
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
     widgets::Paragraph,
     Frame,
@@ -16,12 +16,20 @@ use crate::ui::unicode_utils::pad_to_width;
 
 use crossterm::event::{KeyEvent, KeyModifiers};
 use rwf_lib::dialog::HelpDialog;
+use rwf_lib::model::SearchModel;
 
+use super::frame::render_search_box;
 use super::DialogAction;
 
 /// Handle key input for the Help viewer: tab switching, scrolling, search query
 /// editing, regex toggle, and language rotation.
-pub(super) fn handle_input(dialog: &mut HelpDialog, key: KeyEvent) -> DialogAction {
+pub(super) fn handle_input(
+    dialog: &mut HelpDialog,
+    key: KeyEvent,
+    search: Option<&SearchModel>,
+) -> DialogAction {
+    let fallback = SearchModel::new();
+    let search = search.unwrap_or(&fallback);
     let HelpDialog {
         entries,
         query,
@@ -35,8 +43,15 @@ pub(super) fn handle_input(dialog: &mut HelpDialog, key: KeyEvent) -> DialogActi
     use rwf_lib::dialog::HelpTab;
 
     // Compute filtered count for scroll clamping
-    let filtered_count =
-        help_filter_entries(entries, active_tab, *show_unbound, query, *regex_mode).len();
+    let filtered_count = help_filter_entries(
+        entries,
+        active_tab,
+        *show_unbound,
+        query,
+        *regex_mode,
+        search,
+    )
+    .len();
     let list_height_estimate: usize = 20; // conservative; true height used in render
 
     match key.code {
@@ -172,6 +187,7 @@ pub(super) fn help_filter_entries<'a>(
     show_unbound: bool,
     query: &str,
     regex_mode: bool,
+    search: &SearchModel,
 ) -> Vec<&'a rwf_lib::dialog::HelpEntry> {
     let tab_filtered: Vec<&rwf_lib::dialog::HelpEntry> = entries
         .iter()
@@ -196,14 +212,11 @@ pub(super) fn help_filter_entries<'a>(
             tab_filtered
         }
     } else {
-        // AND search: each space-separated token must appear in the row text
-        let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
         tab_filtered
             .into_iter()
             .filter(|e| {
-                let haystack =
-                    format!("{} {} {}", e.category, e.description, e.keys.join(" ")).to_lowercase();
-                tokens.iter().all(|tok| haystack.contains(tok.as_str()))
+                let haystack = format!("{} {} {}", e.category, e.description, e.keys.join(" "));
+                search.matches_query(&haystack, query)
             })
             .collect()
     }
@@ -221,6 +234,7 @@ pub(super) fn render_help_dialog(
     active_tab: &rwf_lib::dialog::HelpTab,
     scroll_pos: usize,
     language: &str,
+    search: &SearchModel,
 ) {
     use rwf_lib::dialog::HelpTab;
     use unicode_width::UnicodeWidthStr;
@@ -228,7 +242,6 @@ pub(super) fn render_help_dialog(
     let base = crate::ui::dialog::common::DIALOG_TEXT;
     let tab_active = crate::ui::dialog::common::DIALOG_SELECTED.add_modifier(Modifier::BOLD);
     let tab_inactive = crate::ui::dialog::common::DIALOG_DIM;
-    let search_style = Style::default().fg(Color::White).bg(Color::DarkGray);
     let unbound_style = crate::ui::dialog::common::DIALOG_DIM;
     let hint_style = crate::ui::dialog::common::DIALOG_DIM;
 
@@ -262,14 +275,18 @@ pub(super) fn render_help_dialog(
 
     // ── Row 1: Search field ─────────────────────────────────────────────────
     if area.height >= 2 {
-        let search_text = if regex_mode {
-            format!("[regex] {}", query)
-        } else {
-            format!("/{}", query)
-        };
+        let row = Rect::new(area.x + 1, area.y + 1, w as u16, 1);
+        let prefix = if regex_mode { "[regex] " } else { "" };
+        let prefix_width = (prefix.width() as u16).min(row.width);
         frame.render_widget(
-            Paragraph::new(smart_truncate(&search_text, w, "…")).style(search_style),
-            Rect::new(area.x + 1, area.y + 1, w as u16, 1),
+            Paragraph::new(prefix).style(crate::ui::dialog::common::DIALOG_INPUT),
+            Rect::new(row.x, row.y, prefix_width, 1),
+        );
+        render_search_box(
+            frame,
+            Rect::new(row.x + prefix_width, row.y, row.width - prefix_width, 1),
+            query,
+            "",
         );
     }
 
@@ -278,7 +295,8 @@ pub(super) fn render_help_dialog(
     }
 
     // ── Filter and compute column widths ────────────────────────────────────
-    let filtered = help_filter_entries(entries, active_tab, show_unbound, query, regex_mode);
+    let filtered =
+        help_filter_entries(entries, active_tab, show_unbound, query, regex_mode, search);
     let count = filtered.len();
 
     // Compute column widths from visible entries (unicode display width)
@@ -382,7 +400,7 @@ mod tests {
     use crossterm::event::KeyCode;
 
     fn press(dialog: &mut HelpDialog, code: KeyCode, modifiers: KeyModifiers) -> DialogAction {
-        handle_input(dialog, KeyEvent::new(code, modifiers))
+        handle_input(dialog, KeyEvent::new(code, modifiers), None)
     }
 
     /// Plain letters belong to the search box: "u" and "L" used to toggle
@@ -461,6 +479,7 @@ mod tests {
                     &HelpTab::NormalMode,
                     0,
                     "ja",
+                    &SearchModel::new(),
                 )
             })
             .expect("draw");
