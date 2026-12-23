@@ -101,6 +101,12 @@ pub struct AppConfig {
     #[serde(default = "default_polling_disable_after_ms")]
     pub polling_disable_after_ms: u32,
 
+    /// How long a directory read waits for the filesystem to answer before it gives
+    /// up, in milliseconds. Restarts with every entry, so a long listing is not cut
+    /// off. 0 = never. Takes effect on restart.
+    #[serde(default = "default_directory_read_timeout_ms")]
+    pub directory_read_timeout_ms: u32,
+
     /// Memory threshold for loading files into RAM for viewing.
     /// Files larger than this (in MB) use Seekable (seek+read) mode instead of
     /// reading everything into RAM. Reduce on memory-constrained systems.
@@ -146,6 +152,9 @@ fn default_polling_interval_ms() -> u32 {
     1000
 }
 fn default_polling_disable_after_ms() -> u32 {
+    30_000
+}
+fn default_directory_read_timeout_ms() -> u32 {
     30_000
 }
 fn default_magic_byte_detection_enabled() -> bool {
@@ -553,6 +562,14 @@ impl Default for TextInputConfig {
     }
 }
 
+impl AppConfig {
+    /// `DirectoryReadTimeoutMs` as a duration; `None` when the limit is off (0).
+    pub fn directory_read_timeout(&self) -> Option<std::time::Duration> {
+        (self.directory_read_timeout_ms > 0)
+            .then(|| std::time::Duration::from_millis(u64::from(self.directory_read_timeout_ms)))
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -583,6 +600,7 @@ impl Default for AppConfig {
             clipboard: ClipboardConfig::default(),
             polling_interval_ms: default_polling_interval_ms(),
             polling_disable_after_ms: default_polling_disable_after_ms(),
+            directory_read_timeout_ms: default_directory_read_timeout_ms(),
             viewer_large_file_threshold_mb: default_viewer_large_file_threshold_mb(),
             magic_byte_detection_enabled: default_magic_byte_detection_enabled(),
             trash: TrashConfig::default(),
@@ -1456,6 +1474,24 @@ pub enum ConfigError {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn directory_reads_give_up_after_thirty_seconds_by_default() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(config.directory_read_timeout_ms, 30_000);
+        assert_eq!(
+            config.directory_read_timeout(),
+            Some(std::time::Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn a_zero_directory_read_timeout_means_no_limit() {
+        let config: AppConfig = serde_json::from_str(r#"{"DirectoryReadTimeoutMs": 0}"#).unwrap();
+
+        assert_eq!(config.directory_read_timeout(), None);
+    }
 
     #[test]
     fn test_load_default_config_when_file_missing() {

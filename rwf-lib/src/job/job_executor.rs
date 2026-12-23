@@ -14,6 +14,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+/// How long the search for a failed read's nearest readable ancestor may take.
+const FALLBACK_SEARCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Builds a failed `OperationRecord` for `execute_reversal`'s per-action
 /// match arms — every `Err` branch there is `NotApplicable` (a reversal
 /// action that failed didn't change anything, so there's nothing further to
@@ -329,9 +332,24 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
             JobKind::ResolveFallbackPath { requested } => {
                 // Blocking `exists()` walk — belongs here, on a worker, precisely
                 // because an unreachable host makes each step cost a full timeout.
-                crate::job::OpResult::Success(crate::job::SuccessData::FallbackPath(
-                    crate::session::nearest_existing_ancestor(requested),
-                ))
+                // Cut off: on a host that stopped answering, the failed read should
+                // reach its dialog rather than hold this worker indefinitely.
+                let requested = requested.clone();
+                let search = tokio::task::spawn_blocking(move || {
+                    crate::session::nearest_existing_ancestor(&requested)
+                });
+                let found = match crate::backend::local::bounded(
+                    Some(FALLBACK_SEARCH_LIMIT),
+                    &spec.cancel_token,
+                    search,
+                )
+                .await
+                {
+                    Ok(Ok(found)) => found,
+                    // No answer is as good as nothing found.
+                    _ => None,
+                };
+                crate::job::OpResult::Success(crate::job::SuccessData::FallbackPath(found))
             }
             JobKind::SetClipboard { .. } => {
                 // Also intercepted in the app layer: the OSC 52 fallback needs the

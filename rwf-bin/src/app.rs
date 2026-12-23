@@ -85,7 +85,9 @@ impl App {
         _cwd_flag: bool,
         key_bindings: KeyBindings,
     ) -> Self {
-        let backend = Arc::new(LocalFilesystemBackend::new());
+        let backend = Arc::new(
+            LocalFilesystemBackend::new().with_read_timeout(state.config.directory_read_timeout()),
+        );
         // Only records the configured path: 7-Zip is loaded on a worker the first
         // time an archive job needs it.
         let archive_handler = Arc::new(MultiFormatArchiveHandler::with_sevenzip_library(
