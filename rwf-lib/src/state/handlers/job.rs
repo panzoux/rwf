@@ -1,5 +1,3 @@
-use crate::job::JobSpec;
-
 /// `tracing::info!`, or `debug!` for a background poll.
 macro_rules! job_trace {
     ($poll:expr, $($arg:tt)+) => {
@@ -456,8 +454,10 @@ impl AppState {
                             matches!(&spec.kind, crate::job::JobKind::ReadDirectory { .. })
                                 && spec.requesting_pane.is_some();
                         // A poll's failure is handled by `complete_poll_read` below (D9).
+                        // A read the pane no longer waits for is dropped silently: its
+                        // failure is no reason to move the pane or interrupt.
                         if deferred_to_fallback && spec.origin != crate::job::JobOrigin::Poll {
-                            if let crate::job::JobKind::ReadDirectory { location } = &spec.kind {
+                            if let Some(location) = self.awaited_read_location(spec) {
                                 let mut fallback = crate::job::JobSpec::new(
                                     crate::job::JobKind::ResolveFallbackPath {
                                         requested: location.clone(),
@@ -617,7 +617,9 @@ impl AppState {
                                         };
 
                                         // Verify job ownership
-                                        if pane.active_job_id == Some(*job_id) {
+                                        if pane.active_job_id == Some(*job_id)
+                                            && pane.current_location == *location
+                                        {
                                             let pane_name = match pane_side {
                                                 crate::model::ActivePane::Left => "Left",
                                                 crate::model::ActivePane::Right => "Right",
@@ -634,6 +636,11 @@ impl AppState {
                                             pane.active_job_id = None; // Job complete
                                         } else {
                                             tracing::warn!("[CompleteJob::ReadDirectory] Stale job result (id={:?}, expected={:?}). Discarding.", job_id, pane.active_job_id);
+                                            // Owned but moved since (the main loop can
+                                            // claim a job after the pane left): release.
+                                            if pane.active_job_id == Some(*job_id) {
+                                                pane.disown_read();
+                                            }
                                         }
                                     } else {
                                         tracing::warn!("[CompleteJob::ReadDirectory] Tab not found (likely closed)! tab_id={}, job_id={:?}. Cancelling job.", requesting_tab_id, job_id);
@@ -685,13 +692,14 @@ impl AppState {
                                             crate::model::ActivePane::Left => &mut tab.left_pane,
                                             crate::model::ActivePane::Right => &mut tab.right_pane,
                                         };
-                                        pane.is_loading = false;
-                                        // Release the job id too. Clearing only
-                                        // `is_loading` leaves the pane in the shape
-                                        // `docs/DIAGNOSTIC_BUNDLES.md` describes as
-                                        // still-working, and leaves a stale id for the
-                                        // ownership check above to compare against.
+                                        // A superseded read leaves the pane alone:
+                                        // `is_loading` may belong to a newer one.
                                         if pane.active_job_id == Some(*job_id) {
+                                            // Release the job id too. Clearing only
+                                            // `is_loading` leaves the pane in the shape
+                                            // `docs/DIAGNOSTIC_BUNDLES.md` describes as
+                                            // still-working.
+                                            pane.is_loading = false;
                                             pane.active_job_id = None;
                                         }
                                     }
@@ -721,8 +729,23 @@ impl AppState {
                                 ) => found.clone(),
                                 _ => None,
                             };
+                            // The search can take a while. A pane that has moved on, or
+                            // is reading again, is left alone.
+                            let asking_pane = spec.requesting_pane.and_then(|(tab_id, side)| {
+                                let tab = self.tabs.tabs.iter().find(|t| t.id == tab_id)?;
+                                Some(match side {
+                                    crate::model::ActivePane::Left => &tab.left_pane,
+                                    crate::model::ActivePane::Right => &tab.right_pane,
+                                })
+                            });
+                            let tab_open = asking_pane.is_some();
+                            if asking_pane.is_some_and(|pane| {
+                                pane.current_location != *requested || pane.active_job_id.is_some()
+                            }) {
+                                return Some(result_obj);
+                            }
                             match (ancestor, spec.requesting_pane) {
-                                (Some(dir), Some((tab_id, side))) => {
+                                (Some(dir), Some((tab_id, side))) if tab_open => {
                                     // Ordinary case: a deleted worktree, an unmounted
                                     // drive. Land on the nearest surviving directory and
                                     // say so in the task panel — no modal.
@@ -732,17 +755,10 @@ impl AppState {
                                         requested.display_path(),
                                         dir.display_path()
                                     ));
-                                    let refresh = update_state(
-                                        self,
-                                        Transition::ChangeLocation {
-                                            pane: side,
-                                            location: dir,
-                                        },
-                                    );
+                                    let moved = self.change_location_in_tab(tab_id, side, &dir);
                                     // Forward the ReadDirectory the navigation asks for,
                                     // or the pane loads forever.
-                                    result_obj.jobs_to_start.extend(refresh.jobs_to_start);
-                                    let _ = tab_id;
+                                    result_obj.jobs_to_start.extend(moved.jobs_to_start);
                                     result_obj.ui_changed = true;
                                 }
                                 _ => {
@@ -835,19 +851,13 @@ impl AppState {
                                     };
                                     pane_model.current_location = location.clone();
                                     pane_model.entries.clear();
-                                    pane_model.is_loading = true;
                                     pane_model.cursor = 0;
                                     pane_model.scroll_offset = 0;
                                     // Set when the picker returned a file: park the cursor on it
                                     // once the parent directory finishes loading.
                                     pane_model.pending_cursor_name = cursor_name;
-                                    let job_spec = crate::job::JobSpec::new(
-                                        crate::job::JobKind::ReadDirectory { location },
-                                    )
-                                    .with_requesting_pane(tab_id, pane);
-                                    // ReadDirectory contract: the pane owns its read.
-                                    pane_model.active_job_id = Some(job_spec.id);
-                                    result_obj.jobs_to_start.push(job_spec);
+                                    let read = self.begin_pane_read(tab_id, pane, location);
+                                    result_obj.jobs_to_start.extend(read.jobs_to_start);
                                     result_obj.ui_changed = true;
                                 }
                                 crate::pipe_to_action::PipeToActionResult::ClipText(text) => {
@@ -1318,8 +1328,22 @@ impl AppState {
                                 }
                             }
                         }
+                        crate::job::JobKind::Mkdir { location } => {
+                            // The record, not the job result, says whether it was made.
+                            if let crate::job::OpResult::Success(
+                                crate::job::SuccessData::OperationRecords(records),
+                            ) = result
+                            {
+                                if records.iter().any(|r| r.succeeded) {
+                                    self.put_cursor_on_created(location);
+                                }
+                            }
+                            result_obj.panes_to_refresh.push(PaneRefresh {
+                                tab_id: self.tabs.active_index,
+                                pane: self.ui.active_pane,
+                            });
+                        }
                         crate::job::JobKind::PatternRename { .. }
-                        | crate::job::JobKind::Mkdir { .. }
                         | crate::job::JobKind::CreateFile { .. } => {
                             result_obj.panes_to_refresh.push(PaneRefresh {
                                 tab_id: self.tabs.active_index,
@@ -1464,82 +1488,15 @@ impl AppState {
                                 }
                             }
                         }
-                        crate::job::JobKind::CollectJumpCandidates { include_files, .. } => {
-                            if let crate::job::OpResult::Success(
-                                crate::job::SuccessData::JumpCandidates(new_candidates),
-                            ) = result
-                            {
-                                let include_files = *include_files;
-                                let job_id_val = *job_id;
-                                for dialog in self.dialogs.stack.iter_mut().rev() {
-                                    let matched = match &dialog.content {
-                                        crate::dialog::DialogContent::JumpToFile(
-                                            crate::dialog::JumpToFileDialog {
-                                                loading_job_id,
-                                                ..
-                                            },
-                                        ) => *loading_job_id == Some(job_id_val),
-                                        crate::dialog::DialogContent::JumpToPath(
-                                            crate::dialog::JumpToPathDialog {
-                                                loading_job_id,
-                                                ..
-                                            },
-                                        ) => !include_files && *loading_job_id == Some(job_id_val),
-                                        _ => false,
-                                    };
-                                    if matched {
-                                        match &mut dialog.content {
-                                            crate::dialog::DialogContent::JumpToFile(
-                                                crate::dialog::JumpToFileDialog {
-                                                    candidates,
-                                                    suggestions,
-                                                    dir_paths,
-                                                    loading_job_id,
-                                                    query,
-                                                    ..
-                                                },
-                                            ) => {
-                                                let mut seen: std::collections::HashSet<String> =
-                                                    candidates.iter().cloned().collect();
-                                                for (c, is_dir) in new_candidates {
-                                                    if seen.insert(c.clone()) {
-                                                        candidates.push(c.clone());
-                                                        if *is_dir {
-                                                            dir_paths.insert(c.clone());
-                                                        }
-                                                    }
-                                                }
-                                                *loading_job_id = None;
-                                                *suggestions = crate::dialog::filter_jump_to_file_suggestions(candidates, query);
-                                                result_obj.ui_changed = true;
-                                            }
-                                            crate::dialog::DialogContent::JumpToPath(
-                                                crate::dialog::JumpToPathDialog {
-                                                    candidates,
-                                                    suggestions,
-                                                    loading_job_id,
-                                                    query,
-                                                    ..
-                                                },
-                                            ) => {
-                                                let mut seen: std::collections::HashSet<String> =
-                                                    candidates.iter().cloned().collect();
-                                                // JumpToPath collects directories only, so the
-                                                // flag carries no information here.
-                                                for (c, _is_dir) in new_candidates {
-                                                    if seen.insert(c.clone()) {
-                                                        candidates.push(c.clone());
-                                                    }
-                                                }
-                                                *loading_job_id = None;
-                                                *suggestions = crate::dialog::filter_jump_to_path_suggestions(candidates, query);
-                                                result_obj.ui_changed = true;
-                                            }
-                                            _ => {}
-                                        }
-                                        break;
-                                    }
-                                }
+                        crate::job::JobKind::CollectJumpCandidates { .. } => {
+                            let found = match result {
+                                crate::job::OpResult::Success(
+                                    crate::job::SuccessData::JumpCandidates(found),
+                                ) => Some(found.as_slice()),
+                                _ => None,
+                            };
+                            if self.finish_jump_collection(*job_id, found) {
+                                result_obj.ui_changed = true;
                             }
                         }
                         crate::job::JobKind::DetectFileType { path, purpose } => {
@@ -2113,6 +2070,7 @@ impl AppState {
             Transition::AcknowledgeCancel { job_id } => {
                 self.jobs.acknowledge_cancel(*job_id);
                 self.forget_cancelled_poll(*job_id);
+                self.finish_jump_collection(*job_id, None);
                 // The background list must hear about it too. Before pane reads were
                 // registered there this only left the odd cancelled copy "active"; now
                 // every read superseded by navigation would spin its tab forever.
@@ -2148,23 +2106,15 @@ impl AppState {
                 Some(result)
             }
             Transition::RetryPaneRead { tab_id, side } => {
-                let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == *tab_id) else {
+                let Some(tab) = self.tabs.tabs.iter().find(|t| t.id == *tab_id) else {
                     // The tab closed while the dialog was up; nothing to retry into.
                     return Some(StateUpdateResult::none());
                 };
-                let pane = match side {
-                    crate::model::ActivePane::Left => &mut tab.left_pane,
-                    crate::model::ActivePane::Right => &mut tab.right_pane,
+                let location = match side {
+                    crate::model::ActivePane::Left => tab.left_pane.current_location.clone(),
+                    crate::model::ActivePane::Right => tab.right_pane.current_location.clone(),
                 };
-                let job = JobSpec::new(crate::job::JobKind::ReadDirectory {
-                    location: pane.current_location.clone(),
-                })
-                .with_requesting_pane(*tab_id, *side);
-                pane.is_loading = true;
-                pane.active_job_id = Some(job.id);
-                let mut result = StateUpdateResult::with_job(job);
-                result.ui_changed = true;
-                Some(result)
+                Some(self.begin_pane_read(*tab_id, *side, location))
             }
             Transition::NavigateToHistoryIndex { pane, index } => {
                 let location = {
@@ -2172,37 +2122,27 @@ impl AppState {
                     tab.history.jump_to_index(*pane, *index)
                 };
                 if let Some(location) = location {
-                    let cached_entries = self.cache.get(&location);
                     let tab_id = self.current_tab().id;
-                    let tab = self.current_tab_mut();
-                    let pane_model = match pane {
-                        crate::model::ActivePane::Left => &mut tab.left_pane,
-                        crate::model::ActivePane::Right => &mut tab.right_pane,
-                    };
-                    pane_model.current_location = location.clone();
-                    pane_model.cursor = 0;
-                    pane_model.scroll_offset = 0;
-                    if let Some(entries) = cached_entries {
-                        pane_model.raw_entries = entries.clone();
-                        pane_model.entries = entries;
-                        pane_model.is_loading = false;
-                        pane_model.apply_sort();
-                        pane_model.apply_current_filter();
-                        Some(StateUpdateResult::with_ui_change())
-                    } else {
-                        pane_model.entries.clear();
-                        pane_model.is_loading = true;
-                        let job_spec =
-                            JobSpec::new(crate::job::JobKind::ReadDirectory { location })
-                                .with_requesting_pane(tab_id, *pane);
-                        pane_model.active_job_id = Some(job_spec.id);
-                        Some(StateUpdateResult::with_job(job_spec))
-                    }
+                    Some(self.show_history_location(tab_id, *pane, location))
                 } else {
                     Some(StateUpdateResult::none())
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Ask the active pane — the one about to be refreshed — to land on `created`,
+    /// unless it has since moved off the directory it was created in.
+    fn put_cursor_on_created(&mut self, created: &crate::model::Location) {
+        let side = self.ui.active_pane;
+        let tab = self.current_tab_mut();
+        let pane = match side {
+            crate::model::ActivePane::Left => &mut tab.left_pane,
+            crate::model::ActivePane::Right => &mut tab.right_pane,
+        };
+        if created.parent().as_ref() == Some(&pane.current_location) {
+            pane.pending_cursor_name = created.file_name();
         }
     }
 }

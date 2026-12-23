@@ -8,8 +8,11 @@ use ratatui::{
     Frame,
 };
 use rwf_lib::dialog::DialogContent;
+use unicode_width::UnicodeWidthStr;
 
-use super::common::{titled_block, DIALOG_SELECTED, DIALOG_TEXT};
+use crate::ui::unicode_utils::{slice_columns, truncate_to_width};
+
+use super::common::{titled_block, DIALOG_DIM, DIALOG_INPUT, DIALOG_SELECTED, DIALOG_TEXT};
 
 /// Render dialog border and title, return content area
 pub fn render_dialog_frame(frame: &mut Frame, title: &str, area: Rect) -> Rect {
@@ -109,4 +112,98 @@ pub fn centered_rect_abs(width: u16, height: u16, area: Rect) -> Rect {
     let x = area.x + (area.width.saturating_sub(w)) / 2;
     let y = area.y + (area.height.saturating_sub(h)) / 2;
     Rect::new(x, y, w, h)
+}
+
+/// Columns at the right of a search box that hold its status ("12 hits").
+const SEARCH_STATUS_WIDTH: u16 = 10;
+
+/// The hit count beside a search box; `loading` while more items may still arrive.
+pub fn hit_status(count: usize, loading: bool) -> String {
+    match (loading, count) {
+        (true, 0) => "searching…".to_string(),
+        (true, n) => format!("{n}+ hits"),
+        (false, 0) => "No match".to_string(),
+        (false, n) => format!("{n} hits"),
+    }
+}
+
+/// The one-row search box of the filterable dialogs: a black input field with the
+/// cursor after the query, then `status` right-aligned in the last 10 columns.
+/// An empty `status` leaves the whole row to the field. A query wider than the
+/// field shows its end.
+pub fn render_search_box(frame: &mut Frame, area: Rect, query: &str, status: &str) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let status_width = if status.is_empty() {
+        0
+    } else {
+        // Never squeeze the field below 4 columns.
+        SEARCH_STATUS_WIDTH.min(area.width.saturating_sub(4))
+    };
+    let input_width = area.width - status_width;
+
+    // One column is kept free for the cursor.
+    let text_width = usize::from(input_width - 1);
+    let query_width = query.width();
+    let visible = slice_columns(
+        query,
+        query_width.saturating_sub(text_width),
+        usize::from(input_width),
+    );
+    frame.render_widget(
+        Paragraph::new(visible).style(DIALOG_INPUT),
+        Rect::new(area.x, area.y, input_width, 1),
+    );
+    if status_width > 0 {
+        let width = usize::from(status_width);
+        let status = truncate_to_width(status, width, "…");
+        let padding = " ".repeat(width.saturating_sub(status.width()));
+        frame.render_widget(
+            Paragraph::new(format!("{padding}{status}")).style(DIALOG_TEXT),
+            Rect::new(area.x + input_width, area.y, status_width, 1),
+        );
+    }
+    frame.set_cursor_position((area.x + query_width.min(text_width) as u16, area.y));
+}
+
+/// The layout of a filterable selector: search box, separator, list, hint.
+/// Draws all but the list and returns the list's area.
+pub fn render_selector_layout(
+    frame: &mut Frame,
+    area: Rect,
+    query: &str,
+    status: &str,
+    hint: &str,
+) -> Rect {
+    let item_width = area.width.saturating_sub(4);
+    render_search_box(
+        frame,
+        Rect::new(
+            area.x + 1,
+            area.y,
+            area.width.saturating_sub(3),
+            area.height.min(1),
+        ),
+        query,
+        status,
+    );
+    if area.height >= 2 {
+        frame.render_widget(
+            Paragraph::new("─".repeat(usize::from(item_width))).style(DIALOG_DIM),
+            Rect::new(area.x + 2, area.y + 1, item_width, 1),
+        );
+    }
+    if area.height >= 3 {
+        frame.render_widget(
+            Paragraph::new(hint).style(DIALOG_DIM),
+            Rect::new(area.x + 2, area.y + area.height - 1, item_width, 1),
+        );
+    }
+    Rect::new(
+        area.x + 2,
+        area.y + area.height.min(2),
+        item_width,
+        area.height.saturating_sub(3),
+    )
 }

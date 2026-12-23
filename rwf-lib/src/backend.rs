@@ -9,14 +9,16 @@ use tokio_util::sync::CancellationToken;
 
 pub mod archive;
 pub mod local;
+pub(crate) mod local_read_limit;
 pub mod trash;
 
 #[cfg(test)]
 mod local_properties;
 
 pub use archive::{
-    ArchiveHandler, IsoArchiveHandler, LzhArchiveHandler, MultiFormatArchiveHandler,
-    RarArchiveHandler, SevenZArchiveHandler, TarArchiveHandler, ZipArchiveHandler,
+    is_archive_name, ArchiveHandler, IsoArchiveHandler, LzhArchiveHandler,
+    MultiFormatArchiveHandler, RarArchiveHandler, SevenZArchiveHandler, SevenZipOnlyArchiveHandler,
+    TarArchiveHandler, ZipArchiveHandler, ARCHIVE_SUFFIXES,
 };
 pub use local::LocalFilesystemBackend;
 

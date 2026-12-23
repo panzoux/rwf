@@ -610,4 +610,112 @@ mod tests {
 
         assert_eq!(file_fingerprint(&real_path), before);
     }
+
+    // --- duplicate prevention (8.12 T2) ------------------------------------------
+
+    /// A state whose only registered folder is `name` at `path`, with nothing on disk yet.
+    fn state_with_folder(name: &str, path: &str) -> (crate::state::AppState, tempfile::TempDir) {
+        let dir = crate::test_utils::temp_dir();
+        let mut state = test_state();
+        state.attach_storage(crate::state::StoragePaths {
+            registered_folders: Some(dir.path().join("registered_directory.json")),
+            session: None,
+            preview_cache: None,
+        });
+        state
+            .registered_folders
+            .add(RegisteredFolder::new(name, path));
+        (state, dir)
+    }
+
+    fn register(
+        state: &mut crate::state::AppState,
+        name: &str,
+        path: &str,
+    ) -> crate::state::StateUpdateResult {
+        update_state(
+            state,
+            Transition::RegisterCurrentFolder {
+                name: name.to_string(),
+                path: path.to_string(),
+            },
+        )
+    }
+
+    fn assert_duplicate(existing: &str, again: &str) {
+        let (mut state, dir) = state_with_folder("First", existing);
+
+        register(&mut state, "Second", again);
+
+        assert_eq!(
+            state.registered_folders.folders.len(),
+            1,
+            "{again:?} is the same folder as {existing:?}"
+        );
+        assert!(!dir.path().join("registered_directory.json").exists());
+    }
+
+    fn assert_distinct(existing: &str, other: &str) {
+        let (mut state, dir) = state_with_folder("First", existing);
+
+        register(&mut state, "Second", other);
+
+        assert_eq!(
+            state.registered_folders.folders.len(),
+            2,
+            "{other:?} is not the same folder as {existing:?}"
+        );
+        assert!(dir.path().join("registered_directory.json").exists());
+    }
+
+    #[test]
+    fn the_same_path_under_another_name_is_not_registered_and_not_saved() {
+        assert_duplicate("/test/folder", "/test/folder");
+    }
+
+    #[test]
+    fn a_duplicate_is_reported_with_the_existing_name() {
+        let (mut state, _dir) = state_with_folder("First", "/test/folder");
+
+        let result = register(&mut state, "Second", "/test/folder");
+
+        assert_eq!(
+            result.task_panel_logs,
+            vec!["[Folder] Already registered as \"First\" → /test/folder".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_make_a_new_folder() {
+        assert_duplicate("/test/folder", "/test/folder/");
+        assert_duplicate("/test/folder/", "/test/folder");
+    }
+
+    #[test]
+    fn an_environment_variable_form_matches_the_expanded_form() {
+        env::set_var("RWF_DUP_TEST_DIR", "/test/expanded");
+        assert_duplicate("${RWF_DUP_TEST_DIR}/sub", "/test/expanded/sub");
+        assert_duplicate("/test/expanded", "$env:RWF_DUP_TEST_DIR");
+    }
+
+    #[test]
+    fn a_root_is_matched_and_keeps_its_separator() {
+        assert_duplicate("/", "/");
+        assert_distinct("/", "/test");
+    }
+
+    #[test]
+    fn a_different_path_is_still_registered() {
+        assert_distinct("/test/folder", "/test/folder2");
+        assert_distinct("/test/folder", "/test");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_ignore_case_and_slash_direction() {
+        assert_duplicate(r"C:\Work\Project", "c:/work/project/");
+        assert_duplicate(r"C:\", "c:/");
+        // `C:` is the drive's current directory, not its root.
+        assert_distinct(r"C:\", "C:");
+    }
 }

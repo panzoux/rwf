@@ -343,4 +343,113 @@ mod tests {
         assert_eq!(pane.entries[0].calculated_size, Some(6000));
         assert!(!pane.is_size_stale(&pane.entries[0]));
     }
+
+    // --- 8.12 T3: the cursor lands on a newly created directory ---------------------
+
+    /// The `Mkdir` / `CreateFile` job finishes; `succeeded` is its record's outcome.
+    fn creation_completes(state: &mut AppState, kind: JobKind, succeeded: bool) {
+        let location = match &kind {
+            JobKind::Mkdir { location } | JobKind::CreateFile { location } => location.clone(),
+            other => panic!("not a creation: {other:?}"),
+        };
+        let spec = JobSpec::new(kind);
+        state.jobs.start_job(spec.clone());
+        let update = update_state(
+            state,
+            Transition::CompleteJob {
+                job_id: spec.id,
+                result: OpResult::Success(SuccessData::OperationRecords(vec![OperationRecord {
+                    source: None,
+                    destination: Some(location),
+                    succeeded,
+                    failure_reason: (!succeeded).then(|| "denied".to_string()),
+                    undo: UndoAvailability::NotApplicable,
+                }])),
+            },
+        );
+        assert_eq!(update.panes_to_refresh.len(), 1);
+    }
+
+    fn mkdir(path: &str) -> JobKind {
+        JobKind::Mkdir {
+            location: Location::Local(PathBuf::from(path)),
+        }
+    }
+
+    #[test]
+    fn the_cursor_moves_to_a_created_directory() {
+        let mut state = state_showing(files(&["b", "c"]), 1);
+
+        creation_completes(&mut state, mkdir("/test/new"), true);
+        refresh_returns(&mut state, vec![dir("new"), file("b"), file("c")]);
+
+        let pane = left(&state);
+        assert_eq!(pane.current_entry().map(|e| e.name.as_str()), Some("new"));
+    }
+
+    /// A poll can list the new directory first; the refresh then changes nothing.
+    #[test]
+    fn the_cursor_moves_even_when_the_listing_already_showed_the_directory() {
+        let listing = vec![dir("new"), file("b"), file("c")];
+        let mut state = state_showing(listing.clone(), 2);
+
+        creation_completes(&mut state, mkdir("/test/new"), true);
+        let update = refresh_returns(&mut state, listing);
+
+        assert!(update.ui_changed);
+        let pane = left(&state);
+        assert_eq!(pane.current_entry().map(|e| e.name.as_str()), Some("new"));
+        assert_eq!(pane.pending_cursor_name, None);
+    }
+
+    #[test]
+    fn an_unchanged_listing_scrolls_to_the_pending_name() {
+        let listing: Vec<FileEntry> = (0..40).map(|i| file(&format!("f{i:02}"))).collect();
+        let mut state = state_showing(listing.clone(), 0);
+        let pane = &mut state.current_tab_mut().left_pane;
+        pane.pending_cursor_name = Some("f35".to_string());
+
+        let location = pane.current_location.clone();
+        assert!(pane.apply_directory_listing(&location, listing, 10, 0));
+
+        assert_eq!(pane.cursor, 35);
+        assert_eq!(pane.scroll_offset, 26);
+    }
+
+    #[test]
+    fn a_pane_that_moved_away_gets_no_pending_cursor() {
+        let mut state = state_showing(files(&["a"]), 0);
+        state.current_tab_mut().left_pane.current_location =
+            Location::Local(PathBuf::from("/elsewhere"));
+
+        creation_completes(&mut state, mkdir("/test/new"), true);
+
+        assert_eq!(left(&state).pending_cursor_name, None);
+    }
+
+    #[test]
+    fn a_failed_mkdir_sets_no_pending_cursor() {
+        let mut state = state_showing(files(&["a"]), 0);
+
+        creation_completes(&mut state, mkdir("/test/new"), false);
+
+        assert_eq!(left(&state).pending_cursor_name, None);
+    }
+
+    #[test]
+    fn creating_a_file_does_not_move_the_cursor() {
+        let mut state = state_showing(files(&["b", "c"]), 1);
+
+        creation_completes(
+            &mut state,
+            JobKind::CreateFile {
+                location: Location::Local(PathBuf::from("/test/a")),
+            },
+            true,
+        );
+        refresh_returns(&mut state, files(&["a", "b", "c"]));
+
+        let pane = left(&state);
+        assert_eq!(pane.current_entry().map(|e| e.name.as_str()), Some("c"));
+    }
 }

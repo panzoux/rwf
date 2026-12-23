@@ -2,17 +2,19 @@
 //!
 //! This module implements the FilesystemBackend trait for local filesystem operations.
 
+use super::local_read_limit::ReadLimit;
 use crate::backend::FilesystemBackend;
 use crate::model::{AttributeChange, FileEntry, LinkCreateKind, Location, TimestampChange};
 use anyhow::{bail, Context, Result};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 /// Local filesystem backend
 pub struct LocalFilesystemBackend {
     buffer_size: usize,
+    read_limit: ReadLimit,
 }
 
 impl LocalFilesystemBackend {
@@ -20,12 +22,23 @@ impl LocalFilesystemBackend {
     pub fn new() -> Self {
         Self {
             buffer_size: 8192, // 8KB default buffer
+            read_limit: ReadLimit::default(),
         }
     }
 
     /// Create a new local filesystem backend with custom buffer size
     pub fn with_buffer_size(buffer_size: usize) -> Self {
-        Self { buffer_size }
+        Self {
+            buffer_size,
+            ..Self::new()
+        }
+    }
+
+    /// Set how long `read_directory` waits for a single answer from the filesystem.
+    /// The limit restarts with every entry, so a long listing is not cut off.
+    pub fn with_read_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.read_limit = ReadLimit(limit);
+        self
     }
 }
 
@@ -56,12 +69,23 @@ impl FilesystemBackend for LocalFilesystemBackend {
 
         debug!("Reading directory: {}", location.display_path());
 
+        let unreadable = || format!("Failed to read directory {}", path.display());
         let mut entries = Vec::new();
-        let mut read_dir = tokio::fs::read_dir(path)
+        let mut follow_links = true;
+        let mut read_dir = self
+            .read_limit
+            .answer(cancel_token, tokio::fs::read_dir(path))
             .await
-            .with_context(|| format!("Failed to read directory {}", path.display()))?;
+            .with_context(unreadable)?
+            .with_context(unreadable)?;
 
-        while let Some(entry) = read_dir.next_entry().await? {
+        while let Some(entry) = self
+            .read_limit
+            .answer(cancel_token, read_dir.next_entry())
+            .await
+            .with_context(unreadable)?
+            .with_context(unreadable)?
+        {
             // Check cancellation periodically
             if cancel_token.is_cancelled() {
                 bail!("Operation cancelled");
@@ -73,7 +97,12 @@ impl FilesystemBackend for LocalFilesystemBackend {
             // symlink_metadata() returns the entry's OWN metadata without following
             // reparse points — critical on Windows where DirEntry::metadata() also
             // doesn't follow, but symlink_metadata() lets us call is_symlink() reliably.
-            let sym_meta = tokio::fs::symlink_metadata(&entry_path).await?;
+            let sym_meta = self
+                .read_limit
+                .answer(cancel_token, tokio::fs::symlink_metadata(&entry_path))
+                .await
+                .with_context(unreadable)?
+                .with_context(unreadable)?;
 
             #[cfg(target_os = "windows")]
             let is_hidden = {
@@ -88,7 +117,14 @@ impl FilesystemBackend for LocalFilesystemBackend {
                 if sym_meta.file_type().is_symlink() {
                     // Follow the link to get the target's real metadata for display.
                     // If the target is missing (broken link), fall back to symlink's own values.
-                    let followed = tokio::fs::metadata(&entry_path).await.ok();
+                    let followed = self
+                        .read_limit
+                        .follow_link(
+                            &mut follow_links,
+                            cancel_token,
+                            tokio::fs::metadata(&entry_path),
+                        )
+                        .await?;
                     let is_dir = followed.as_ref().is_some_and(|m| m.is_dir());
                     let size = followed.as_ref().map_or(sym_meta.len(), |m| m.len());
                     let modified = followed
@@ -97,7 +133,14 @@ impl FilesystemBackend for LocalFilesystemBackend {
                         .or_else(|| sym_meta.modified().ok())
                         .unwrap_or_else(SystemTime::now);
 
-                    let raw_target = tokio::fs::read_link(&entry_path).await.ok();
+                    let raw_target = self
+                        .read_limit
+                        .follow_link(
+                            &mut follow_links,
+                            cancel_token,
+                            tokio::fs::read_link(&entry_path),
+                        )
+                        .await?;
                     let link_kind = Some(
                         raw_target
                             .as_deref()
@@ -1010,6 +1053,27 @@ fn is_hidden(path: &Path) -> bool {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn a_directory_that_answers_lists_under_a_time_limit() {
+        let temp_dir = TempDir::new().unwrap();
+        std::fs::write(temp_dir.path().join("a.txt"), "a").unwrap();
+        std::fs::create_dir(temp_dir.path().join("sub")).unwrap();
+        let backend = LocalFilesystemBackend::new().with_read_timeout(Some(Duration::from_secs(5)));
+
+        let mut listed = backend
+            .read_directory(
+                &Location::Local(temp_dir.path().to_path_buf()),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        listed.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a.txt", "sub"]);
+        assert!(listed[1].is_dir);
+    }
 
     #[tokio::test]
     async fn test_read_directory() {

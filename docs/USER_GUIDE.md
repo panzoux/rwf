@@ -20,7 +20,7 @@ The Two-Pane File Manager is a terminal-based file manager built in Rust that pr
 - **Tab management** with independent pane states per tab
 - **Asynchronous file operations** that never block the UI
 - **Custom functions** with macro expansion
-- **Archive browsing** (.zip support with extensible format handlers)
+- **Archive browsing** (zip / 7z / tar / iso built in; RAR, LZH, ARJ, CAB, … through 7-Zip)
 - **Advanced search** with wildcards, regex, and migemo support
 - **Registered folders** for quick navigation
 - **Multiple display modes** (1-8 columns or detailed view)
@@ -74,6 +74,24 @@ All key bindings are configurable via `keybindings.json`. Below are the default 
 | `Page Down` | Page Down | Scroll down by one page |
 | `Alt+Left` | History Back | Navigate to previous location in history |
 | `Alt+Right` | History Forward | Navigate to next location in history |
+| `Shift+H` | History List | Search and jump to a visited directory |
+
+**History list.** Opens on the history of the active pane, newest on top. Type to
+filter (space-separated words must all match; migemo applies when enabled), so letters
+such as `j` / `k` are search text here. Move with `↑↓`, `Home`, `End`, `PageUp` and
+`PageDown`; `Ctrl+K` clears the search.
+
+| Key | In the history list |
+|-----|---------------------|
+| `Tab` / `Left` / `Right` | Switch between the left and right pane histories |
+| `Shift+Left` / `Shift+Right` | Show the previous / next tab's history |
+| `*` | Show every tab's history together, each path once (press again to return) |
+| `Enter` | Go to the highlighted directory |
+| `Esc` | Close |
+
+On the current tab's own history, `Enter` moves that pane to that point in its history.
+On another tab's history or the all-tabs list, the current tab's active pane goes to the
+directory, and the other tab is left as it was.
 
 ### File Operations
 
@@ -145,7 +163,36 @@ All key bindings are configurable via `keybindings.json`. Below are the default 
 |-----|--------|-------------|
 | `Enter` (on archive) | Browse Archive | Open virtual folder view of archive |
 | `Shift+Enter` (on archive) | Extract Archive | Extract archive to opposite pane |
+| `C` (inside an archive) | Copy Out | Extract the cursor / marked entries (files or folders) to the opposite pane |
 | `P` | Create Archive | Create .zip archive from marked files |
+
+**Formats.** zip, 7z, tar (.tar / .tgz / .tar.gz) and iso are built in. When 7-Zip is
+installed, rwf also reads **RAR, LZH/LHA, ARJ, CAB, CPIO and WIM** — and reads zip, 7z,
+.tar and iso through 7-Zip too. 7-Zip is used in-process through its library (`7z.dll`
+on Windows, `7z.so` on Linux / macOS); no `7z` command is started. Creating archives
+always uses the built-in zip / 7z / tar writers.
+
+| Platform | Where rwf looks for 7-Zip | Install |
+|---|---|---|
+| Windows | `%ProgramFiles%\7-Zip\7z.dll` (must match rwf's 64/32-bit build) | 7-Zip installer |
+| Debian / Ubuntu | `/usr/lib/7zip/7z.so` | `apt install 7zip` |
+| macOS / Linux (Homebrew) | `/opt/homebrew/lib/7z.so`, `/usr/local/lib/7z.so`, `/home/linuxbrew/.linuxbrew/lib/7z.so` | `brew install sevenzip` |
+
+Somewhere else: set it in `config.json`:
+
+```json
+"Archive": { "SevenZipLibrary": "D:\\tools\\7-Zip\\7z.dll" }
+```
+
+7-Zip 23 or newer is required. The library is loaded the first time an archive is
+opened, not at startup; after changing the setting, reload the configuration.
+
+- **RAR on Linux / macOS** is read by a built-in UnRAR (`unrar-ng`), because those 7-Zip
+  builds cannot decompress RAR. It works without 7-Zip too.
+- **Without 7-Zip** (Windows RAR, and LZH / ARJ / CAB / CPIO / WIM everywhere), entering
+  the archive shows "… needs 7-Zip".
+- Password-protected archives and multi-volume sets (`.part1.rar`, `.001`) are not
+  supported.
 
 ### Viewing and Comparison
 
@@ -338,6 +385,52 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
   "session_persistence": true
 }
 ```
+
+### Migemo (romaji → Japanese file names)
+
+Leap (`F3`) and incremental search match Japanese names from romaji input
+(`nihon` finds `日本.txt`). Two engines are available; rwf picks one at start-up:
+
+1. **C/Migemo** (`migemo.dll` on Windows, `libmigemo.so.1` on Linux,
+   `libmigemo.dylib` on macOS) — preferred. Starts instantly: it reads the text
+   dictionary as is. The 64-bit rwf needs the 64-bit DLL.
+2. **Built-in** (`rustmigemo`) — used when no working C/Migemo library is found.
+   Converts the text dictionary on first use (a few seconds, cached afterwards).
+
+**Getting C/Migemo (Windows)** — rwf does not ship the dictionary (it comes from
+the SKK dictionary and is GPL). Run `scripts\install-migemo.ps1` (add `-WhatIf` to
+preview): it downloads the official cmigemo release, checks its SHA-256, and puts
+`migemo.dll` and the UTF-8 dictionary into `%APPDATA%\rwf`, where rwf looks first.
+A file that already exists with different contents is left alone unless you add
+`-Force` (the old one is kept as `.bak-<date>`). On Linux use `apt install cmigemo`.
+
+**Library** — `Search.MigemoLibrary` in `config.json` (or the `RWF_MIGEMO_LIBRARY`
+environment variable) names it; otherwise rwf looks next to `rwf.exe`, in the
+settings folder (`%APPDATA%\rwf\migemo.dll`, `~/.config/rwf/libmigemo.so.1`), and
+in the usual package locations (Debian/Ubuntu: `apt install cmigemo`). The current
+directory and `PATH` are never searched.
+
+**Dictionary** — the first `migemo-dict` found, in this order (each folder's
+`utf-8/` subdirectory is tried before the folder itself):
+
+1. `Search.DictPath` (a file or a folder), then `RWF_MIGEMO_DICT`
+2. the settings folder: `%APPDATA%\rwf\dict`, `~/.config/rwf/dict`
+3. `dict` next to the executable
+4. `~/.migemo`, `~/.config/migemo`
+5. `/usr/share/cmigemo`, `/usr/share/migemo`, `/usr/local/share/cmigemo`,
+   `/usr/local/share/migemo`, `/opt/homebrew/share/migemo`
+
+C/Migemo also reads `roma2hira.dat`, `hira2kata.dat`, `han2zen.dat` and
+`zen2han.dat` from the dictionary's folder. Only a UTF-8 dictionary works (the
+`cp932` one does not). A `migemo-compact-dict` is used by the built-in engine only,
+when no `migemo-dict` exists.
+
+`F2` (`ShowVersionInfo`) shows which engine is in use; the start-up lines in the
+task panel and the log show the dictionary and library too, and the log lists
+every path checked. C/Migemo 1.8.0 and later escapes regex characters, so a query
+such as `c++` still goes through migemo and matches literally. With an older
+library (no `migemo_set_escape_chars`), a query containing a regex character
+(`\ ^ $ | ? * + ( ) [ ] { }`) is matched as plain text instead.
 
 ### Key Bindings (`keybindings.json`)
 
@@ -864,7 +957,7 @@ The UI should never block. If it does:
 ### Archive Browsing Issues
 
 1. Verify archive is not corrupted
-2. Check if format is supported (.zip currently)
+2. Check if format is supported (see *Archive Operations*; RAR / LZH / … need 7-Zip — the log says which 7-Zip library was loaded, or why none was)
 3. Ensure sufficient permissions
 4. Review logs for detailed error messages
 

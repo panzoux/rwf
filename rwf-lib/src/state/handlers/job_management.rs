@@ -21,6 +21,56 @@ impl AppState {
             .map_or_else(|| "?".to_string(), |n| n.to_string())
     }
 
+    /// End the jump dialog's wait for `job_id`. `found` is `None` when the walk
+    /// failed or was cancelled. A walk no dialog waits for any more (superseded by
+    /// a depth change, or its dialog closed) is ignored. Returns whether one did.
+    pub(crate) fn finish_jump_collection(
+        &mut self,
+        job_id: crate::job::JobId,
+        found: Option<&[(String, bool)]>,
+    ) -> bool {
+        use crate::dialog::DialogContent;
+        for dialog in self.dialogs.stack.iter_mut().rev() {
+            match &mut dialog.content {
+                DialogContent::JumpToPath(d) if d.loading_job_id == Some(job_id) => {
+                    d.loading_job_id = None;
+                    if let Some(found) = found {
+                        d.apply_collected(found, &self.search);
+                    }
+                    return true;
+                }
+                DialogContent::JumpToFile(d) if d.loading_job_id == Some(job_id) => {
+                    d.loading_job_id = None;
+                    if let Some(found) = found {
+                        d.apply_collected(found, &self.search);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The directory a pane read was for, if its pane still waits for that read:
+    /// still there, and not owned by a newer one.
+    pub(crate) fn awaited_read_location<'a>(
+        &self,
+        spec: &'a crate::job::JobSpec,
+    ) -> Option<&'a crate::model::Location> {
+        let crate::job::JobKind::ReadDirectory { location } = &spec.kind else {
+            return None;
+        };
+        let (tab_id, side) = spec.requesting_pane?;
+        let tab = self.tabs.tabs.iter().find(|t| t.id == tab_id)?;
+        let pane = match side {
+            crate::model::ActivePane::Left => &tab.left_pane,
+            crate::model::ActivePane::Right => &tab.right_pane,
+        };
+        (pane.current_location == *location && pane.active_job_id == Some(spec.id))
+            .then_some(location)
+    }
+
     /// Register a pane's `ReadDirectory` as a quiet background job, so its tab shows a
     /// spinner and the job manager lists it while it runs (Phase 7.22 §2).
     ///

@@ -1,0 +1,15 @@
+[package]
+name = "rwf-cmigemo"
+version = "0.1.0"
+edition = "2021"
+description = "Run-time binding to C/Migemo's shared library (migemo.dll / libmigemo.so)"
+
+[lints]
+workspace = true
+
+[dependencies]
+libloading = "0.8"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

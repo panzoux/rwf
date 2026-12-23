@@ -32,6 +32,8 @@ pub struct App {
     /// Phase 7.5 D14: a small fixed pool that runs only background polls, so a poll
     /// hung on an unreachable share can stall polling but never a user operation.
     poll_pool: Option<WorkerPool<LocalFilesystemBackend, MultiFormatArchiveHandler>>,
+    /// Shared by both pools; kept to apply a reloaded `Archive.SevenZipLibrary`.
+    archive_handler: Arc<MultiFormatArchiveHandler>,
     last_key_press: Option<(String, Instant, bool)>, // (key, time, is_repeating)
     /// Keys with a Press seen but no matching Release yet (i.e. currently physically held).
     /// Used to tell a genuine OS auto-repeat burst (no Release in between) apart from two
@@ -83,14 +85,24 @@ impl App {
         _cwd_flag: bool,
         key_bindings: KeyBindings,
     ) -> Self {
-        let backend = Arc::new(LocalFilesystemBackend::new());
-        let archive_handler = Arc::new(MultiFormatArchiveHandler::new());
+        let backend = Arc::new(
+            LocalFilesystemBackend::new().with_read_timeout(state.config.directory_read_timeout()),
+        );
+        // Only records the configured path: 7-Zip is loaded on a worker the first
+        // time an archive job needs it.
+        let archive_handler = Arc::new(MultiFormatArchiveHandler::with_sevenzip_library(
+            state.config.archive.seven_zip_library_path(),
+        ));
         let poll_pool = WorkerPool::new(
             rwf_lib::model::polling::POLL_POOL_WORKERS,
             Arc::clone(&backend),
             Arc::clone(&archive_handler),
         );
-        let worker_pool = WorkerPool::new(state.config.worker_pool_size, backend, archive_handler);
+        let worker_pool = WorkerPool::new(
+            state.config.worker_pool_size,
+            backend,
+            Arc::clone(&archive_handler),
+        );
         let mut task_panel = TaskPanel::new();
 
         // Compact version info at startup
@@ -146,6 +158,7 @@ impl App {
             should_exit_and_cd: false,
             worker_pool: Some(worker_pool),
             poll_pool: Some(poll_pool),
+            archive_handler,
             last_key_press: None,
             keys_currently_held: std::collections::HashSet::new(),
             task_panel,
@@ -175,10 +188,10 @@ impl App {
         let arch = std::env::consts::ARCH;
         let log_path = state.log_manager.log_path().to_string_lossy().into_owned();
         let log_level = state.config.log_level.to_filter_string();
-        let migemo = if state.search.is_migemo_dict_loaded() {
-            "available"
-        } else {
-            "unavailable"
+        let migemo = match state.search.migemo_engine_label() {
+            Some(label) if label == "built-in" => "available (built-in)",
+            Some(_) => "available (C/Migemo)",
+            None => "unavailable",
         };
         vec![
             format!("RWF v{} build {} | {}/{}", version, git_hash, os, arch),
@@ -195,13 +208,13 @@ impl App {
         let log_path = state.log_manager.log_path().to_string_lossy().into_owned();
         let log_level = state.config.log_level.to_filter_string();
 
-        let migemo_line = if state.search.is_migemo_dict_loaded() {
-            state
-                .search
-                .migemo_dict_path()
-                .map_or("available".to_string(), |p| p.to_string())
-        } else {
-            "unavailable".to_string()
+        let migemo_line = match (
+            state.search.migemo_dict_path(),
+            state.search.migemo_engine_label(),
+        ) {
+            (Some(dict), Some(engine)) => format!("{dict} [{engine}]"),
+            (None, Some(engine)) => format!("available [{engine}]"),
+            _ => "unavailable".to_string(),
         };
 
         let mut lines = vec![
@@ -1297,10 +1310,6 @@ impl App {
                     return true;
                 }
                 crate::ui::dialog::DialogAction::Confirm => {
-                    let is_function_menu = matches!(
-                        &dialog.content,
-                        rwf_lib::dialog::DialogContent::CustomFunctionMenu { .. }
-                    );
                     let mut should_pop = true;
                     match &mut dialog.content {
                         rwf_lib::dialog::DialogContent::FileConflict(
@@ -1488,17 +1497,6 @@ impl App {
                     if should_pop {
                         self.state.dialogs.pop();
                     }
-                    // Confirming a menu item also closes the underlying CustomFunctionSelector
-                    if is_function_menu {
-                        if let Some(d) = self.state.dialogs.current() {
-                            if matches!(
-                                &d.content,
-                                rwf_lib::dialog::DialogContent::CustomFunctionSelector { .. }
-                            ) {
-                                self.state.dialogs.pop();
-                            }
-                        }
-                    }
                     return true;
                 }
                 crate::ui::dialog::DialogAction::DeleteSelected => {
@@ -1627,6 +1625,24 @@ impl App {
                         &mut self.state,
                         rwf_lib::state::Transition::CycleFileInfoHeaderEncoding,
                     );
+                    for job_spec in result.jobs_to_start {
+                        self.pending_job_submission.push(job_spec);
+                    }
+                    return true;
+                }
+                crate::ui::dialog::DialogAction::ChangeJumpDepth { deeper } => {
+                    // Dialog stays open while the new walk runs.
+                    let result = rwf_lib::state::update_state(
+                        &mut self.state,
+                        rwf_lib::state::Transition::ChangeJumpDepth { deeper },
+                    );
+                    // Key repeat handles several presses before the queue drains, and a
+                    // walk not submitted yet cannot be cancelled: drop it here.
+                    if !result.jobs_to_start.is_empty() {
+                        self.pending_job_submission.retain(|spec| {
+                            !matches!(spec.kind, JobKind::CollectJumpCandidates { .. })
+                        });
+                    }
                     for job_spec in result.jobs_to_start {
                         self.pending_job_submission.push(job_spec);
                     }
@@ -2427,6 +2443,10 @@ impl App {
                     state_changed = true;
                 }
                 state_changed = state_changed || result.ui_changed;
+            }
+            if is_reload_config {
+                self.archive_handler
+                    .set_sevenzip_library(self.state.config.archive.seven_zip_library_path());
             }
 
             if self.refresh_sbs_preview() {
@@ -3522,6 +3542,7 @@ mod leap_investigation {
     /// main loop does each tick.
     async fn flush_jobs(app: &mut App) {
         let jobs: Vec<JobSpec> = app.pending_job_submission.drain(..).collect();
+        let mut submitted = Vec::new();
         for job_spec in jobs {
             // Mirrors the drain's main-thread interception. Without it this helper
             // would hand `SetClipboard` to the pool — the very bug it should catch.
@@ -3530,18 +3551,22 @@ mod leap_investigation {
                 app.run_clipboard_job(&text);
                 continue;
             }
+            submitted.push(job_spec.id);
             app.state.jobs.start_job(job_spec.clone());
             if let Some(pool) = app.worker_pool.as_ref() {
                 pool.submit_job(job_spec);
             }
         }
+        // A job reports `Started` before it completes, so waiting for the first
+        // event is not enough: wait until none of the submitted jobs is active.
         for _ in 0..200 {
-            let got_event = if let Some(pool) = app.worker_pool.as_mut() {
-                !rwf_lib::process_pending_events(pool, &mut app.state).is_empty()
-            } else {
-                false
-            };
-            if got_event {
+            if let Some(pool) = app.worker_pool.as_mut() {
+                rwf_lib::process_pending_events(pool, &mut app.state);
+            }
+            if !submitted
+                .iter()
+                .any(|id| app.state.jobs.active.contains_key(id))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -3785,6 +3810,339 @@ mod leap_investigation {
 /// (non-trash) Delete already does via `delete_job_name`. Before Task 14 this fell through
 /// the `if let JobKind::Delete { .. }` check in app.rs (which only matches the physical-delete
 /// job kind) and the job never appeared in the task panel with any name at all.
+/// Browsing archives as virtual folders through the real App and worker pool
+/// (plan/8.11): Enter into an archive, into a directory inside it, back out with
+/// Backspace, and copy a file out of the archive into the other pane.
+#[cfg(test)]
+mod archive_virtual_folder_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::backend::ArchiveHandler;
+    use rwf_lib::model::{FileEntry, Location};
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+    use tempfile::TempDir;
+
+    fn entry(path: &Path, is_dir: bool) -> FileEntry {
+        FileEntry {
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            location: Location::Local(path.to_path_buf()),
+            size: if is_dir {
+                0
+            } else {
+                std::fs::metadata(path).unwrap().len()
+            },
+            is_dir,
+            is_hidden: false,
+            modified: SystemTime::now(),
+            marked: false,
+            calculated_size: None,
+            is_symlink: false,
+            link_target: None,
+            link_kind: None,
+        }
+    }
+
+    /// One deliberate key press (not a held-key repeat: the same key twice in a row
+    /// within the repeat delay would otherwise be debounced).
+    fn press(app: &mut App, code: KeyCode) {
+        app.last_key_press = None;
+        app.keys_currently_held.clear();
+        app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Submit what the last keys queued and process results until no job is left
+    /// running (or 5 s pass), like `App::run`'s loop.
+    async fn settle(app: &mut App) {
+        for _ in 0..1000 {
+            let jobs: Vec<rwf_lib::job::JobSpec> = app.pending_job_submission.drain(..).collect();
+            for job_spec in jobs {
+                app.state.jobs.start_job(job_spec.clone());
+                if let Some(pool) = app.worker_pool.as_ref() {
+                    pool.submit_job(job_spec);
+                }
+            }
+            if let Some(pool) = app.worker_pool.as_mut() {
+                let results = rwf_lib::process_pending_events(pool, &mut app.state);
+                for r in results {
+                    app.pending_job_submission.extend(r.jobs_to_start);
+                }
+            }
+            let busy = !app.pending_job_submission.is_empty()
+                || app.state.active_pane().is_loading
+                || app.state.opposite_pane().is_loading;
+            if !busy {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("jobs did not settle");
+    }
+
+    fn names(app: &App) -> Vec<String> {
+        let mut v: Vec<String> = app
+            .state
+            .active_pane()
+            .entries
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn cursor_to(app: &mut App, name: &str) {
+        let pane = app.state.active_pane();
+        let i = pane
+            .entries
+            .iter()
+            .position(|e| e.name == name)
+            .unwrap_or_else(|| {
+                panic!("{name} not in {:?}", names(app));
+            });
+        app.state.active_pane_mut().cursor = i;
+    }
+
+    fn inner_of(app: &App) -> Option<(PathBuf, PathBuf)> {
+        match &app.state.active_pane().current_location {
+            Location::Archive {
+                archive_path,
+                inner_path,
+            } => match archive_path.as_ref() {
+                Location::Local(p) => Some((p.clone(), inner_path.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    async fn make_zip(dir: &Path) -> PathBuf {
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("docs").join("deep")).unwrap();
+        std::fs::write(src.join("readme.txt"), b"hello").unwrap();
+        std::fs::write(src.join("docs").join("日本語.txt"), "あいう".as_bytes()).unwrap();
+        std::fs::write(src.join("docs").join("deep").join("x.bin"), [7u8; 300]).unwrap();
+        let zip = dir.join("t.zip");
+        rwf_lib::backend::ZipArchiveHandler::new()
+            .create_archive(
+                &[
+                    Location::Local(src.join("readme.txt")),
+                    Location::Local(src.join("docs")),
+                ],
+                &Location::Local(zip.clone()),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        zip
+    }
+
+    /// An App whose left pane lists `files` in `root` and whose right pane is `out`.
+    fn app_at(root: &Path, files: &[PathBuf], out: &Path) -> App {
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        let entries: Vec<FileEntry> = files.iter().map(|p| entry(p, false)).collect();
+        let tab = state.current_tab_mut();
+        tab.left_pane.current_location = Location::Local(root.to_path_buf());
+        tab.left_pane.raw_entries = entries.clone();
+        tab.left_pane.entries = entries.clone();
+        tab.left_pane.cursor = 0;
+        tab.right_pane.current_location = Location::Local(out.to_path_buf());
+        tab.right_pane.raw_entries = Vec::new();
+        tab.right_pane.entries = Vec::new();
+        state
+            .cache
+            .insert(Location::Local(root.to_path_buf()), entries);
+        App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default())
+    }
+
+    #[tokio::test]
+    async fn enter_browse_and_leave_a_zip_with_subdirectories() {
+        let tmp = TempDir::new().unwrap();
+        let zip = make_zip(tmp.path()).await;
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut app = app_at(tmp.path(), std::slice::from_ref(&zip), &out);
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+        assert_eq!(inner_of(&app), Some((zip.clone(), PathBuf::new())));
+        assert_eq!(names(&app), ["docs", "readme.txt"]);
+
+        cursor_to(&mut app, "docs");
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+        assert_eq!(inner_of(&app), Some((zip.clone(), PathBuf::from("docs"))));
+        assert_eq!(names(&app), ["deep", "日本語.txt"]);
+
+        cursor_to(&mut app, "deep");
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+        assert_eq!(names(&app), ["x.bin"]);
+        assert_eq!(app.state.active_pane().entries[0].size, 300);
+
+        press(&mut app, KeyCode::Backspace);
+        settle(&mut app).await;
+        assert_eq!(inner_of(&app), Some((zip.clone(), PathBuf::from("docs"))));
+        press(&mut app, KeyCode::Backspace);
+        settle(&mut app).await;
+        assert_eq!(inner_of(&app), Some((zip.clone(), PathBuf::new())));
+        press(&mut app, KeyCode::Backspace);
+        settle(&mut app).await;
+        assert_eq!(
+            app.state.active_pane().current_location,
+            Location::Local(tmp.path().to_path_buf()),
+            "Backspace at the archive root leaves the archive"
+        );
+    }
+
+    /// Wait until `path` exists with `len` bytes, settling jobs meanwhile.
+    async fn wait_for(app: &mut App, path: &Path, len: u64) {
+        for _ in 0..400 {
+            settle(app).await;
+            if std::fs::metadata(path).map(|m| m.len()).ok() == Some(len) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Press a key, then confirm any dialog it opened (conflict prompts) with Enter.
+    fn press_and_confirm(app: &mut App, code: KeyCode) {
+        press(app, code);
+        for _ in 0..3 {
+            if app.state.dialogs.stack.is_empty() {
+                break;
+            }
+            press(app, KeyCode::Enter);
+        }
+    }
+
+    /// `c` inside a virtual folder copies a file, and a directory with its subtree,
+    /// out of the archive into the other pane.
+    #[tokio::test]
+    async fn copy_out_of_a_virtual_folder() {
+        let tmp = TempDir::new().unwrap();
+        let zip = make_zip(tmp.path()).await;
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut app = app_at(tmp.path(), std::slice::from_ref(&zip), &out);
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+        cursor_to(&mut app, "docs");
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+
+        cursor_to(&mut app, "日本語.txt");
+        press_and_confirm(&mut app, KeyCode::Char('c'));
+        let copied = out.join("日本語.txt");
+        wait_for(&mut app, &copied, 9).await;
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "あいう");
+
+        cursor_to(&mut app, "deep");
+        press_and_confirm(&mut app, KeyCode::Char('c'));
+        let nested = out.join("deep").join("x.bin");
+        wait_for(&mut app, &nested, 300).await;
+        assert_eq!(std::fs::read(&nested).unwrap(), [7u8; 300]);
+
+        // Copying the same file again goes through the conflict check and overwrites.
+        std::fs::write(&copied, b"stale").unwrap();
+        cursor_to(&mut app, "日本語.txt");
+        press_and_confirm(&mut app, KeyCode::Char('c'));
+        wait_for(&mut app, &copied, 9).await;
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "あいう");
+        assert!(app.state.dialogs.stack.is_empty(), "dialog left open");
+    }
+
+    /// `u` on an archive file: confirm the dialog, the whole archive lands in the
+    /// other pane.
+    #[tokio::test]
+    async fn extract_a_rar_and_a_zip_into_the_other_pane() {
+        if cfg!(windows) && rwf_7zlib_available().is_none() {
+            eprintln!("skipping: no 7-Zip on this Windows machine");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let rar = tmp.path().join("e.rar");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../rwf-lib/test_data/editd169e.rar"),
+            &rar,
+        )
+        .unwrap();
+        let zip = make_zip(tmp.path()).await;
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut app = app_at(tmp.path(), &[rar.clone(), zip.clone()], &out);
+        for (name, probe, len) in [
+            ("e.rar", out.join("editdisk.exe"), 560_640u64),
+            ("t.zip", out.join("docs").join("deep").join("x.bin"), 300),
+        ] {
+            cursor_to(&mut app, name);
+            press(&mut app, KeyCode::Char('u'));
+            assert!(
+                !app.state.dialogs.stack.is_empty(),
+                "{name}: no extraction dialog"
+            );
+            press(&mut app, KeyCode::Enter);
+            for _ in 0..400 {
+                settle(&mut app).await;
+                if probe.exists() && std::fs::metadata(&probe).unwrap().len() == len {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                std::fs::metadata(&probe).map(|m| m.len()).ok(),
+                Some(len),
+                "{name}"
+            );
+            assert!(
+                app.state.dialogs.stack.is_empty(),
+                "{name}: dialog left open"
+            );
+        }
+    }
+
+    /// RAR (7z.dll on Windows; unrar-ng on Linux / macOS) as a virtual folder.
+    #[tokio::test]
+    async fn rar_opens_as_a_virtual_folder() {
+        let rar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rwf-lib/test_data/editd169e.rar");
+        if cfg!(windows) && rwf_7zlib_available().is_none() {
+            eprintln!("skipping: no 7-Zip on this Windows machine");
+            return;
+        }
+        let tmp = TempDir::new().unwrap();
+        let local = tmp.path().join("e.rar");
+        std::fs::copy(&rar, &local).unwrap();
+        let mut app = app_at(tmp.path(), std::slice::from_ref(&local), tmp.path());
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app).await;
+        assert_eq!(inner_of(&app), Some((local, PathBuf::new())));
+        assert_eq!(
+            names(&app),
+            [
+                "editdisk.cnt",
+                "editdisk.exe",
+                "editdisk.hlp",
+                "editdisk.ini",
+                "readme.txt",
+                "types.ini"
+            ]
+        );
+    }
+
+    fn rwf_7zlib_available() -> Option<()> {
+        let candidates =
+            [std::env::var_os("ProgramFiles")
+                .map(|d| PathBuf::from(d).join("7-Zip").join("7z.dll"))];
+        candidates
+            .into_iter()
+            .flatten()
+            .any(|p| p.is_file())
+            .then_some(())
+    }
+}
+
 #[cfg(test)]
 mod trash_job_panel_tests {
     use super::*;
@@ -4307,6 +4665,120 @@ mod operation_report_navigation_tests {
     }
 }
 
+/// 8.12 T5: Shift+Left/Right in a jump dialog must reach
+/// `Transition::ChangeJumpDepth` and submit the walk it asks for, while plain
+/// arrows and typing stay with the dialog.
+#[cfg(test)]
+mod jump_depth_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+
+    fn walk_depths(app: &App) -> Vec<usize> {
+        app.pending_job_submission
+            .iter()
+            .filter_map(|spec| match &spec.kind {
+                JobKind::CollectJumpCandidates { max_depth, .. } => Some(*max_depth),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn title(app: &App) -> &str {
+        app.state.dialogs.current().map_or("", |d| d.title.as_str())
+    }
+
+    #[tokio::test]
+    async fn shift_arrows_change_the_depth_and_plain_arrows_do_not() {
+        for (transition, name, base) in [
+            (
+                rwf_lib::state::Transition::ShowJumpToPathDialog,
+                "Jump to Directory",
+                3,
+            ),
+            (
+                rwf_lib::state::Transition::ShowJumpToFileDialog,
+                "Jump to File",
+                4,
+            ),
+        ] {
+            let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+            rwf_lib::state::update_state(&mut state, transition);
+            let mut app =
+                App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+            for code in [KeyCode::Left, KeyCode::Right] {
+                app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            app.handle_key_event(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::SHIFT));
+            assert!(walk_depths(&app).is_empty());
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+            assert_eq!(walk_depths(&app), vec![base + 1]);
+            assert_eq!(title(&app), format!("{name} [depth {}]", base + 1));
+
+            app.handle_key_event(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+            // Neither walk was submitted yet: only the latest is worth running.
+            assert_eq!(walk_depths(&app), vec![base]);
+            assert_eq!(title(&app), format!("{name} [depth {base}]"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_key_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::job::JobKind;
+    use rwf_lib::model::ui::ActivePane;
+
+    /// Shift+arrows and `Enter` through the real key path: another tab's row
+    /// moves the current tab only, and its directory read is submitted.
+    #[tokio::test]
+    async fn enter_on_another_tabs_row_reads_it_into_the_current_tab() {
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.tabs.create_tab();
+        state.tabs.active_index = 0;
+        state.ui.active_pane = ActivePane::Left;
+        state.tabs.tabs[1].left_pane.current_location =
+            rwf_lib::Location::Local(std::path::PathBuf::from("/rwf-test/other-tab"));
+        let before = format!("{:?}", state.tabs.tabs[1].history);
+        for transition in rwf_lib::input::action_to_transitions(
+            &state,
+            &rwf_lib::keybindings::Action::ShowHistoryDialog,
+        ) {
+            rwf_lib::state::update_state(&mut state, transition);
+        }
+        let mut app =
+            App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+
+        app.handle_key_event(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+        assert_eq!(
+            app.state.dialogs.current().map(|d| d.title.as_str()),
+            Some("History [Tab 2 | Left]")
+        );
+        app.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(app.state.dialogs.is_empty());
+        assert_eq!(app.state.tabs.active_index, 0);
+        assert!(app
+            .state
+            .active_pane()
+            .current_location
+            .display_path()
+            .ends_with("other-tab"));
+        assert_eq!(format!("{:?}", app.state.tabs.tabs[1].history), before);
+        // The pane waits for a read that was really submitted.
+        let job_id = app.state.active_pane().active_job_id.expect("a read");
+        assert!(matches!(
+            app.state.jobs.active.get(&job_id).map(|j| &j.spec.kind),
+            Some(JobKind::ReadDirectory { location, .. })
+                if location.display_path().ends_with("other-tab")
+        ));
+    }
+}
+
 #[cfg(test)]
 mod sbs_refresh_guard_tests {
     use super::*;
@@ -4592,5 +5064,208 @@ mod diagnostic_stop_tests {
         app.request_diagnostic_stop();
         assert!(app.pending_diag_report);
         assert!(app.state.dialogs.is_empty());
+    }
+}
+
+/// `Enter` on a menu-type function in the selector closed the dialog without opening the
+/// menu: `handle_dialog_input` confirmed before the selector's own handler could answer
+/// `OpenMenu`. These go through `App::handle_key_event` because the handler alone was right.
+#[cfg(test)]
+mod custom_function_selector_menu_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use rwf_lib::custom_function::CustomFunction;
+    use rwf_lib::dialog::{Dialog, DialogContent};
+
+    // Not names a real config would hold: `AppState::new` loads the developer's own
+    // custom_functions.json and lookup takes the first match.
+    const PLAIN: &str = "rwf test selector plain";
+    const ASKS: &str = "rwf test selector asks";
+    const MENU: &str = "rwf test selector menu";
+    const SUBMENU: &str = "rwf test selector submenu";
+
+    fn function(json: serde_json::Value) -> CustomFunction {
+        serde_json::from_value(json).expect("custom function")
+    }
+
+    /// The selector is open with the first function highlighted.
+    fn app_with_selector() -> App {
+        let functions = vec![
+            function(serde_json::json!({ "Name": PLAIN, "ClipText": "plain text" })),
+            function(serde_json::json!({ "Name": ASKS, "Command": "echo $I\"Your name\"" })),
+            function(serde_json::json!({ "Name": MENU, "Menu": [
+                { "Name": "plain", "Action": PLAIN },
+                { "Name": "asks", "Action": ASKS },
+                { "Name": "submenu", "Action": SUBMENU },
+                { "Name": "delete", "Action": "DeleteFile" },
+            ]})),
+            function(serde_json::json!({ "Name": SUBMENU, "Menu": [
+                { "Name": "plain", "Action": PLAIN },
+            ]})),
+        ];
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.custom_functions.extend(functions.clone());
+        state
+            .dialogs
+            .push(Dialog::custom_function_selector(functions));
+        App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default())
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut release = KeyEvent::new(code, KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        app.handle_key_event(release);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    /// Opens `MENU` from the selector and highlights its item number `item`.
+    fn open_menu_at(app: &mut App, item: usize) {
+        press(app, KeyCode::Down);
+        press(app, KeyCode::Down);
+        press(app, KeyCode::Enter);
+        assert_eq!(open_menu(app), Some(MENU));
+        for _ in 0..item {
+            press(app, KeyCode::Down);
+        }
+    }
+
+    /// Title of the menu on top of the stack.
+    fn open_menu(app: &App) -> Option<&str> {
+        let top = app.state.dialogs.current()?;
+        matches!(top.content, DialogContent::CustomFunctionMenu(_)).then_some(top.title.as_str())
+    }
+
+    fn titles(app: &App) -> Vec<&str> {
+        app.state
+            .dialogs
+            .stack
+            .iter()
+            .map(|d| d.title.as_str())
+            .collect()
+    }
+
+    fn clip_jobs(app: &App) -> usize {
+        app.pending_job_submission
+            .iter()
+            .filter(|j| matches!(&j.kind, JobKind::SetClipboard { text } if text == "plain text"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn enter_opens_the_menu() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+    }
+
+    #[tokio::test]
+    async fn enter_opens_the_menu_of_the_filtered_match() {
+        let mut app = app_with_selector();
+        type_text(&mut app, "submenu");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(open_menu(&app), Some(SUBMENU), "stack: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn esc_in_the_menu_closes_the_whole_stack() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn choosing_a_menu_item_runs_it_and_closes_the_whole_stack() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 0);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_that_opens_a_dialog_leaves_only_that_dialog() {
+        let mut app = app_with_selector();
+        app.state.config.trash.confirm_before_move = true;
+        let path = std::path::PathBuf::from("rwf-test-never-created");
+        let pane = app.state.active_pane_mut();
+        pane.entries = vec![rwf_lib::model::FileEntry {
+            name: "rwf-test-never-created".to_string(),
+            location: rwf_lib::model::Location::Local(path),
+            size: 0,
+            calculated_size: None,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            is_dir: false,
+            is_hidden: false,
+            marked: false,
+            is_symlink: false,
+            link_target: None,
+            link_kind: None,
+        }];
+        pane.cursor = 0;
+        open_menu_at(&mut app, 3);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.state.dialogs.stack.len(), 1, "{:?}", titles(&app));
+        assert!(matches!(
+            app.state.dialogs.current().map(|d| &d.content),
+            Some(DialogContent::DeleteConfirm(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_that_needs_input_asks_for_it() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 1);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(titles(&app), ["Custom Function Input"]);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn a_menu_item_naming_a_menu_opens_it() {
+        let mut app = app_with_selector();
+        open_menu_at(&mut app, 2);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(titles(&app), [SUBMENU]);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn enter_still_runs_an_ordinary_function() {
+        let mut app = app_with_selector();
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(clip_jobs(&app), 1);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+    }
+
+    #[tokio::test]
+    async fn enter_still_asks_for_the_input_of_an_input_function() {
+        let mut app = app_with_selector();
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            titles(&app).last(),
+            Some(&"Custom Function Input"),
+            "{:?}",
+            titles(&app)
+        );
+        type_text(&mut app, "rwf");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.state.dialogs.is_empty(), "left: {:?}", titles(&app));
+        assert!(
+            app.state.jobs.active.values().any(|j| matches!(
+                &j.spec.kind,
+                JobKind::ExecuteCustomFunction { command, .. } if command.contains("rwf")
+            )),
+            "the command must run with the typed text"
+        );
     }
 }

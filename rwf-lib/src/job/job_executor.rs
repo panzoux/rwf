@@ -14,6 +14,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+/// How long the search for a failed read's nearest readable ancestor may take.
+const FALLBACK_SEARCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Builds a failed `OperationRecord` for `execute_reversal`'s per-action
 /// match arms — every `Err` branch there is `NotApplicable` (a reversal
 /// action that failed didn't change anything, so there's nothing further to
@@ -345,9 +348,24 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
             JobKind::ResolveFallbackPath { requested } => {
                 // Blocking `exists()` walk — belongs here, on a worker, precisely
                 // because an unreachable host makes each step cost a full timeout.
-                crate::job::OpResult::Success(crate::job::SuccessData::FallbackPath(
-                    crate::session::nearest_existing_ancestor(requested),
-                ))
+                // Cut off: on a host that stopped answering, the failed read should
+                // reach its dialog rather than hold this worker indefinitely.
+                let requested = requested.clone();
+                let search = tokio::task::spawn_blocking(move || {
+                    crate::session::nearest_existing_ancestor(&requested)
+                });
+                let found = match crate::backend::local_read_limit::bounded(
+                    Some(FALLBACK_SEARCH_LIMIT),
+                    &spec.cancel_token,
+                    search,
+                )
+                .await
+                {
+                    Ok(Ok(found)) => found,
+                    // No answer is as good as nothing found.
+                    _ => None,
+                };
+                crate::job::OpResult::Success(crate::job::SuccessData::FallbackPath(found))
             }
             JobKind::SetClipboard { .. } => {
                 // Also intercepted in the app layer: the OSC 52 fallback needs the
@@ -463,6 +481,8 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 // Use regular backend for other locations
                 match self.backend.read_directory(location, cancel_token).await {
                     Ok(entries) => OpResult::Success(SuccessData::DirectoryRead(entries)),
+                    // The user stopped it: not a failure to explain or recover from.
+                    Err(_) if cancel_token.is_cancelled() => OpResult::Cancelled,
                     Err(e) => OpResult::Failed(format!("{e:#}")),
                 }
             }
@@ -597,7 +617,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
     ) -> crate::model::OperationRecord {
         use crate::model::{OperationRecord, ReversalAction, UndoAvailability};
 
-        match self.backend.copy_file(source, dest, cancel_token).await {
+        match self.copy_location(source, dest, cancel_token).await {
             Ok(()) => OperationRecord {
                 source: Some(source.clone()),
                 destination: Some(dest.clone()),
@@ -618,6 +638,53 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                 failure_reason: Some(format!("{e:#}")),
                 undo: UndoAvailability::NotApplicable,
             },
+        }
+    }
+
+    /// Copy `source` to `dest`. A source inside an archive (a pane browsing an
+    /// archive as a virtual folder) is extracted through the archive handler: a file
+    /// with `extract_file`, a directory as its whole subtree into `dest`.
+    async fn copy_location(
+        &self,
+        source: &Location,
+        dest: &Location,
+        cancel_token: &CancellationToken,
+    ) -> anyhow::Result<()> {
+        let Location::Archive {
+            archive_path,
+            inner_path,
+        } = source
+        else {
+            return self.backend.copy_file(source, dest, cancel_token).await;
+        };
+        let name = inner_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("Cannot copy the root of an archive"))?;
+        let parent = Location::Archive {
+            archive_path: archive_path.clone(),
+            inner_path: inner_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default(),
+        };
+        let siblings = self
+            .archive_handler
+            .list_entries(&parent, cancel_token)
+            .await?;
+        let is_dir = siblings
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.is_dir)
+            .ok_or_else(|| anyhow::anyhow!("{name} not found in the archive"))?;
+        if is_dir {
+            self.archive_handler
+                .extract_all(source, dest, cancel_token)
+                .await
+        } else {
+            self.archive_handler
+                .extract_file(source, dest, cancel_token)
+                .await
         }
     }
 
@@ -1365,7 +1432,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
 
             let record = match action.clone() {
                 ReversalAction::Copy { from, to } => {
-                    match self.backend.copy_file(&from, &to, &spec.cancel_token).await {
+                    match self.copy_location(&from, &to, &spec.cancel_token).await {
                         Ok(()) => OperationRecord {
                             source: Some(from.clone()),
                             destination: Some(to.clone()),
@@ -2858,7 +2925,8 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         OpResult::Success(SuccessData::None)
     }
 
-    /// Walk the filesystem collecting jump-navigation candidates.
+    /// Walk the filesystem collecting jump-navigation candidates, level by level,
+    /// so that the result cap never drops a shallow entry in favour of a deep one.
     /// Yields periodically so other tasks can run; respects cancellation.
     async fn execute_collect_jump_candidates(
         &self,
@@ -2882,9 +2950,9 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
         ];
 
         let mut candidates: Vec<(String, bool)> = Vec::new();
-        let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(std::path::PathBuf::from(root), 0)];
+        let mut queue = std::collections::VecDeque::from([(std::path::PathBuf::from(root), 0)]);
 
-        while let Some((dir, depth)) = stack.pop() {
+        while let Some((dir, depth)) = queue.pop_front() {
             if cancel.is_cancelled() {
                 return OpResult::Cancelled;
             }
@@ -2911,7 +2979,7 @@ impl<B: FilesystemBackend, A: ArchiveHandler> JobExecutor<B, A> {
                         }
                     }
                     if is_dir && depth < max_depth {
-                        stack.push((path, depth + 1));
+                        queue.push_back((path, depth + 1));
                     }
                 }
             }
@@ -3107,6 +3175,50 @@ mod tests {
     use crate::backend::MockArchiveHandler;
     use crate::job::{JobKind, JobSpec};
     use tempfile::TempDir;
+
+    /// A cap too small for the whole tree must be spent level by level: depth first
+    /// would fill it from one branch and lose the other branch's shallow entries.
+    #[tokio::test]
+    async fn jump_candidates_are_collected_breadth_first() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path();
+        for branch in ["a", "b"] {
+            for leaf in ["1", "2", "3"] {
+                std::fs::create_dir_all(root.join(branch).join("child").join(leaf)).unwrap();
+            }
+        }
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let executor = JobExecutor::new(
+            Arc::new(LocalFilesystemBackend::new()),
+            Arc::new(MockArchiveHandler),
+            event_tx,
+        );
+
+        let result = executor
+            .execute_collect_jump_candidates(
+                &root.to_string_lossy(),
+                false,
+                4,
+                3,
+                &CancellationToken::new(),
+            )
+            .await;
+
+        let OpResult::Success(SuccessData::JumpCandidates(found)) = result else {
+            panic!("expected candidates, got {result:?}");
+        };
+        let found: std::collections::HashSet<String> = found.into_iter().map(|(p, _)| p).collect();
+        let expected: std::collections::HashSet<String> = [
+            root.join("a"),
+            root.join("b"),
+            root.join("a").join("child"),
+            root.join("b").join("child"),
+        ]
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(found, expected);
+    }
 
     #[tokio::test]
     async fn test_execute_read_directory() {

@@ -194,8 +194,10 @@ impl AppState {
         );
 
         let mut search = SearchModel::new();
-        let dict_path = config.search.dict_path.as_deref();
-        match search.load_migemo_dict_auto(dict_path) {
+        match search.load_migemo_dict_auto(
+            config.search.dict_path.as_deref(),
+            config.search.migemo_library.as_deref(),
+        ) {
             Ok(_) => {
                 search.use_migemo = true;
                 tracing::info!("Migemo dictionary loaded successfully; migemo search enabled");
@@ -954,6 +956,10 @@ pub enum Transition {
         path: String,
     },
     ShowJumpToPathDialog,
+    /// Search one level deeper or shallower in the open jump dialog
+    ChangeJumpDepth {
+        deeper: bool,
+    },
     ShowJumpToFileDialog,
     NavigateToRegisteredFolder {
         folder_index: usize,
@@ -1405,6 +1411,7 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             // Remember settings that require restart to take effect
             let old_workers = state.config.worker_pool_size;
             let old_migemo = state.config.search.dict_path.clone();
+            let old_migemo_library = state.config.search.migemo_library.clone();
 
             // Reload config.json. A file that fails to load keeps the running config.
             let (new_config, config_result) =
@@ -1484,6 +1491,9 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
             }
             if state.config.search.dict_path != old_migemo {
                 restart_items.push("Migemo dictionary path");
+            }
+            if state.config.search.migemo_library != old_migemo_library {
+                restart_items.push("Migemo library path");
             }
             if !restart_items.is_empty() {
                 messages.push(format!(
@@ -1601,10 +1611,9 @@ pub fn update_state(state: &mut AppState, transition: Transition) -> StateUpdate
     }
 }
 
-/// Collect directory candidates for the Jump to Path dialog.
-///
 /// Collect fast (instant) candidates for Jump to Directory dialog.
-/// Returns current pane subdirs + registered folders + navigation history.
+/// Returns current pane subdirs + registered folders + every tab's locations and
+/// navigation history (current tab first, newest first).
 /// The disk walk is done asynchronously by a CollectJumpCandidates job.
 fn collect_jump_path_fast_candidates(state: &AppState) -> Vec<String> {
     use std::collections::HashSet;
@@ -1635,18 +1644,35 @@ fn collect_jump_path_fast_candidates(state: &AppState) -> Vec<String> {
         }
     }
 
-    // 3. Navigation history (both panes, current tab)
-    let tab = state.current_tab();
-    let (left_stack, _) = tab
-        .history
-        .stack_and_pos(crate::model::ui::ActivePane::Left);
-    let (right_stack, _) = tab
-        .history
-        .stack_and_pos(crate::model::ui::ActivePane::Right);
-    for loc in left_stack.iter().chain(right_stack.iter()) {
-        let p = loc.display_path();
-        if !p.is_empty() && seen.insert(p.clone()) {
-            candidates.push(p);
+    // 3. Both panes of every tab: where it is now, then its history, newest first.
+    let current = state.tabs.active_index;
+    let sides = [
+        state.ui.active_pane,
+        match state.ui.active_pane {
+            crate::model::ui::ActivePane::Left => crate::model::ui::ActivePane::Right,
+            crate::model::ui::ActivePane::Right => crate::model::ui::ActivePane::Left,
+        },
+    ];
+    let other_tabs = state
+        .tabs
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != current)
+        .map(|(_, tab)| tab);
+    for tab in std::iter::once(state.current_tab()).chain(other_tabs) {
+        let locations = sides.map(|side| match side {
+            crate::model::ui::ActivePane::Left => &tab.left_pane.current_location,
+            crate::model::ui::ActivePane::Right => &tab.right_pane.current_location,
+        });
+        let history = sides
+            .iter()
+            .flat_map(|side| tab.history.stack_and_pos(*side).0.iter().rev());
+        for loc in locations.into_iter().chain(history) {
+            let p = loc.display_path();
+            if !p.is_empty() && seen.insert(p.clone()) {
+                candidates.push(p);
+            }
         }
     }
 

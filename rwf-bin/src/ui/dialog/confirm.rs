@@ -5,9 +5,8 @@
 
 use rwf_lib::dialog::{
     ActionConfirmDialog, CompressionDialog, ConfirmableAction, ContextMenuDialog,
-    CustomFunctionMenuDialog, CustomFunctionSelectorContent, DeleteConfirmDialog, DialogContent,
-    DriveSelectionDialog, ExtractionConfirmDialog, FileMaskDialog, HistoryDialogContent,
-    InputDialog, OpenWithPickerDialog, PatternRenameContent, RegisteredFolderSelectorContent,
+    CustomFunctionMenuDialog, DeleteConfirmDialog, DialogContent, ExtractionConfirmDialog,
+    FileMaskDialog, HistoryTarget, InputDialog, OpenWithPickerDialog, PatternRenameContent,
     SimpleRenameDialog, SortDialog, TrashBrowserDialog, TypeMismatchWarningDialog,
     WildcardMarkDialog,
 };
@@ -23,27 +22,8 @@ pub fn process_dialog_delete(state: &mut rwf_lib::AppState) -> Option<String> {
     // Step 1: resolve actual folder index from the filtered selection (borrow ends at block close).
     let folder_index: Option<usize> = {
         if let Some(dialog) = state.dialogs.current() {
-            if let DialogContent::RegisteredFolderSelector(RegisteredFolderSelectorContent {
-                folders,
-                selected_index,
-                filter,
-            }) = &dialog.content
-            {
-                let lower = filter.to_lowercase();
-                let filtered_indices: Vec<usize> = if filter.is_empty() {
-                    (0..folders.len()).collect()
-                } else {
-                    folders
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| {
-                            f.name.to_lowercase().contains(&lower)
-                                || f.path.to_lowercase().contains(&lower)
-                        })
-                        .map(|(i, _)| i)
-                        .collect()
-                };
-                filtered_indices.get(*selected_index).copied()
+            if let DialogContent::RegisteredFolderSelector(selector) = &dialog.content {
+                selector.selected_folder(&state.search)
             } else {
                 None
             }
@@ -60,19 +40,12 @@ pub fn process_dialog_delete(state: &mut rwf_lib::AppState) -> Option<String> {
 
     // Step 3: mirror removal in the dialog's own snapshot.
     if let Some(dialog) = state.dialogs.current_mut() {
-        if let DialogContent::RegisteredFolderSelector(RegisteredFolderSelectorContent {
-            folders,
-            selected_index,
-            ..
-        }) = &mut dialog.content
-        {
-            if idx < folders.len() {
-                folders.remove(idx);
+        if let DialogContent::RegisteredFolderSelector(selector) = &mut dialog.content {
+            if idx < selector.folders.len() {
+                selector.folders.remove(idx);
             }
-            let count = folders.len();
-            if count > 0 && *selected_index >= count {
-                *selected_index = count - 1;
-            }
+            let count = selector.filtered_indices(&state.search).len();
+            selector.selected_index = selector.selected_index.min(count.saturating_sub(1));
         }
     }
 
@@ -398,26 +371,9 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                     },
                 ));
             }
-            DialogContent::DriveSelection(DriveSelectionDialog {
-                drives,
-                selected_index,
-                filter,
-                ..
-            }) => {
-                let lower = filter.to_lowercase();
-                let filtered: Vec<&rwf_lib::model::drive::DriveInfo> = if filter.is_empty() {
-                    drives.iter().collect()
-                } else {
-                    drives
-                        .iter()
-                        .filter(|d| {
-                            d.display_label().to_lowercase().contains(&lower)
-                                || d.path.to_lowercase().contains(&lower)
-                        })
-                        .collect()
-                };
-                if let Some(drive) = filtered.get(*selected_index) {
-                    let path = drive.path.clone();
+            DialogContent::DriveSelection(selector) => {
+                if let Some(index) = selector.selected_drive(&state.search) {
+                    let path = selector.drives[index].path.clone();
                     let pane = state.ui.active_pane;
                     let location = rwf_lib::Location::Local(std::path::PathBuf::from(&path));
                     let result = rwf_lib::state::update_state(
@@ -428,32 +384,20 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 }
                 return None;
             }
-            DialogContent::HistoryDialog(HistoryDialogContent {
-                left_entries,
-                right_entries,
-                left_selected,
-                right_selected,
-                active_pane,
-                ..
-            }) => {
-                use rwf_lib::model::ui::ActivePane;
-                let (entries, selected_index, pane) = match active_pane {
-                    ActivePane::Left => (left_entries.as_slice(), *left_selected, ActivePane::Left),
-                    ActivePane::Right => {
-                        (right_entries.as_slice(), *right_selected, ActivePane::Right)
+            DialogContent::HistoryDialog(history) => {
+                let transition = match history.enter_target(&state.search)? {
+                    HistoryTarget::HistoryIndex { pane, index } => {
+                        rwf_lib::state::Transition::NavigateToHistoryIndex { pane, index }
+                    }
+                    HistoryTarget::Location(location) => {
+                        rwf_lib::state::Transition::ChangeLocation {
+                            pane: state.ui.active_pane,
+                            location,
+                        }
                     }
                 };
-                if entries.get(selected_index).is_some() {
-                    let result = rwf_lib::state::update_state(
-                        state,
-                        rwf_lib::state::Transition::NavigateToHistoryIndex {
-                            pane,
-                            index: selected_index,
-                        },
-                    );
-                    return result.jobs_to_start.into_iter().next();
-                }
-                return None;
+                let result = rwf_lib::state::update_state(state, transition);
+                return result.jobs_to_start.into_iter().next();
             }
             DialogContent::ReadFailure(rwf_lib::dialog::ReadFailureDialog {
                 tab_id,
@@ -744,26 +688,8 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 }
                 return None;
             }
-            DialogContent::RegisteredFolderSelector(RegisteredFolderSelectorContent {
-                folders,
-                selected_index,
-                filter,
-            }) => {
-                let lower = filter.to_lowercase();
-                let filtered_indices: Vec<usize> = if filter.is_empty() {
-                    (0..folders.len()).collect()
-                } else {
-                    folders
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| {
-                            f.name.to_lowercase().contains(&lower)
-                                || f.path.to_lowercase().contains(&lower)
-                        })
-                        .map(|(i, _)| i)
-                        .collect()
-                };
-                if let Some(&folder_index) = filtered_indices.get(*selected_index) {
+            DialogContent::RegisteredFolderSelector(selector) => {
+                if let Some(folder_index) = selector.selected_folder(&state.search) {
                     if state.active_pane().marking.count() > 0 {
                         rwf_lib::state::update_state(
                             state,
@@ -812,30 +738,9 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 });
                 return Some(job_spec);
             }
-            DialogContent::CustomFunctionSelector(CustomFunctionSelectorContent {
-                functions,
-                selected_index,
-                filter,
-                ..
-            }) => {
-                let lower = filter.to_lowercase();
-                let filtered: Vec<&rwf_lib::custom_function::CustomFunction> = if filter.is_empty()
-                {
-                    functions.iter().collect()
-                } else {
-                    functions
-                        .iter()
-                        .filter(|f| {
-                            f.name.to_lowercase().contains(&lower)
-                                || f.description
-                                    .as_deref()
-                                    .unwrap_or("")
-                                    .to_lowercase()
-                                    .contains(&lower)
-                        })
-                        .collect()
-                };
-                if let Some(&func) = filtered.get(*selected_index) {
+            DialogContent::CustomFunctionSelector(selector) => {
+                if let Some(index) = selector.selected_function(&state.search) {
+                    let func = &selector.functions[index];
                     let func = func.clone();
                     match state.custom_function_job(&func, None) {
                         CustomFunctionOutcome::Job(job) => {
@@ -1032,14 +937,23 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                 items,
                 selected_index,
             }) => {
-                let items = items.clone();
-                let idx = *selected_index;
-                if let Some(item) = items.get(idx) {
-                    if item.is_selectable() {
-                        return resolve_menu_item_action(state, &item.action);
-                    }
+                let action = items
+                    .get(*selected_index)
+                    .filter(|item| item.is_selectable())
+                    .map(|item| item.action.clone());
+                // Close the menu, and the selector it was opened from, before running
+                // the item: the action may push a dialog of its own (delete
+                // confirmation, `$I` prompt, another menu), which app.rs would
+                // otherwise pop in place of this menu.
+                state.dialogs.pop();
+                if matches!(
+                    state.dialogs.current().map(|d| &d.content),
+                    Some(DialogContent::CustomFunctionSelector(_))
+                ) {
+                    state.dialogs.pop();
                 }
-                return None;
+                state.suppress_next_dialog_pop = true;
+                return resolve_menu_item_action(state, &action?);
             }
             DialogContent::Confirmation(ActionConfirmDialog { action, .. }) => match action {
                 ConfirmableAction::ReloadConfig => {
@@ -1102,7 +1016,8 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
 }
 
 /// Resolve a menu item's `Action` string to a job spec.
-/// First tries built-in action names, then looks up a custom function by name.
+/// First tries built-in action names, then invokes the custom function of that name.
+/// May push a dialog instead (confirmation, `$I` prompt, nested menu).
 fn resolve_menu_item_action(
     state: &mut rwf_lib::AppState,
     action_name: &str,
@@ -1121,33 +1036,23 @@ fn resolve_menu_item_action(
         _ => None,
     };
 
-    if let Some(action) = builtin {
-        let transitions = rwf_lib::input::action_to_transitions(state, &action);
-        for t in transitions {
-            let result = rwf_lib::state::update_state(state, t);
-            // Collect logs and reload-keybindings flag into staging fields on AppState
-            state
-                .pending_confirmation_logs
-                .extend(result.task_panel_logs);
-            if result.reload_keybindings {
-                state.confirmation_needs_keybinding_reload = true;
-            }
-            if let Some(job) = result.jobs_to_start.into_iter().next() {
-                return Some(job);
-            }
+    let transitions = match builtin {
+        Some(action) => rwf_lib::input::action_to_transitions(state, &action),
+        None => vec![rwf_lib::state::Transition::InvokeCustomFunctionByName {
+            name: action_name.to_string(),
+        }],
+    };
+    for t in transitions {
+        let result = rwf_lib::state::update_state(state, t);
+        // Collect logs and reload-keybindings flag into staging fields on AppState
+        state
+            .pending_confirmation_logs
+            .extend(result.task_panel_logs);
+        if result.reload_keybindings {
+            state.confirmation_needs_keybinding_reload = true;
         }
-        return None;
-    }
-
-    // Fall back: find by custom function name and execute its command
-    let func = state
-        .custom_functions
-        .iter()
-        .find(|f| f.name == action_name)
-        .cloned();
-    if let Some(func) = func {
-        if let CustomFunctionOutcome::Job(job) = state.custom_function_job(&func, None) {
-            return Some(*job);
+        if let Some(job) = result.jobs_to_start.into_iter().next() {
+            return Some(job);
         }
     }
     None
@@ -1480,7 +1385,7 @@ mod tests {
     #[test]
     fn jump_to_path_takes_typed_text_without_checking_it_exists() {
         let mut state = test_state();
-        let mut dialog = Dialog::jump_to_path("/root".to_string(), vec![]);
+        let mut dialog = Dialog::jump_to_path("/root".to_string(), vec![], 3);
         if let rwf_lib::dialog::DialogContent::JumpToPath(d) = &mut dialog.content {
             d.query = "does/not/exist".to_string();
         }
@@ -1497,7 +1402,8 @@ mod tests {
     #[test]
     fn jump_to_file_opens_a_listed_directory_from_its_candidate_flag() {
         let mut state = test_state();
-        let mut dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/sub".to_string()]);
+        let mut dialog =
+            Dialog::jump_to_file("/root".to_string(), vec!["/root/sub".to_string()], 4);
         if let rwf_lib::dialog::DialogContent::JumpToFile(d) = &mut dialog.content {
             d.dir_paths.insert("/root/sub".to_string());
         }
@@ -1514,7 +1420,7 @@ mod tests {
     #[test]
     fn jump_to_file_opens_a_files_parent_with_the_cursor_on_it() {
         let mut state = test_state();
-        let dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/a.txt".to_string()]);
+        let dialog = Dialog::jump_to_file("/root".to_string(), vec!["/root/a.txt".to_string()], 4);
         state.dialogs.push(dialog);
 
         let job = process_dialog_confirmation(&mut state).expect("navigates");

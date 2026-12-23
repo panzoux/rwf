@@ -105,6 +105,12 @@ pub struct AppConfig {
     #[serde(default = "default_polling_disable_after_ms")]
     pub polling_disable_after_ms: u32,
 
+    /// How long a directory read waits for the filesystem to answer before it gives
+    /// up, in milliseconds. Restarts with every entry, so a long listing is not cut
+    /// off. 0 = never. Takes effect on restart.
+    #[serde(default = "default_directory_read_timeout_ms")]
+    pub directory_read_timeout_ms: u32,
+
     /// Memory threshold for loading files into RAM for viewing.
     /// Files larger than this (in MB) use Seekable (seek+read) mode instead of
     /// reading everything into RAM. Reduce on memory-constrained systems.
@@ -150,6 +156,9 @@ fn default_polling_interval_ms() -> u32 {
     1000
 }
 fn default_polling_disable_after_ms() -> u32 {
+    30_000
+}
+fn default_directory_read_timeout_ms() -> u32 {
     30_000
 }
 fn default_magic_byte_detection_enabled() -> bool {
@@ -419,6 +428,20 @@ pub struct ArchiveConfig {
     /// Last used archive name for quick access
     #[serde(default, alias = "last_archive_name")]
     pub last_archive_name: String,
+
+    /// Path to 7-Zip's shared library (`7z.dll` / `7z.so`). Empty: look in the
+    /// usual install locations. When 7-Zip is found, rwf reads every archive format
+    /// it supports through it (plan/8.11).
+    #[serde(default)]
+    pub seven_zip_library: String,
+}
+
+impl ArchiveConfig {
+    /// `SevenZipLibrary` as a path, `None` when unset.
+    pub fn seven_zip_library_path(&self) -> Option<std::path::PathBuf> {
+        let s = self.seven_zip_library.trim();
+        (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+    }
 }
 
 fn default_archive_format() -> crate::model::archive_format::ArchiveFormat {
@@ -435,6 +458,7 @@ impl Default for ArchiveConfig {
             default_format: crate::model::archive_format::ArchiveFormat::ZIP,
             compression_level: 6,
             last_archive_name: String::new(),
+            seven_zip_library: String::new(),
         }
     }
 }
@@ -561,6 +585,14 @@ impl Default for TextInputConfig {
     }
 }
 
+impl AppConfig {
+    /// `DirectoryReadTimeoutMs` as a duration; `None` when the limit is off (0).
+    pub fn directory_read_timeout(&self) -> Option<std::time::Duration> {
+        (self.directory_read_timeout_ms > 0)
+            .then(|| std::time::Duration::from_millis(u64::from(self.directory_read_timeout_ms)))
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -592,6 +624,7 @@ impl Default for AppConfig {
             image_preview: ImagePreviewConfig::default(),
             polling_interval_ms: default_polling_interval_ms(),
             polling_disable_after_ms: default_polling_disable_after_ms(),
+            directory_read_timeout_ms: default_directory_read_timeout_ms(),
             viewer_large_file_threshold_mb: default_viewer_large_file_threshold_mb(),
             magic_byte_detection_enabled: default_magic_byte_detection_enabled(),
             trash: TrashConfig::default(),
@@ -1031,6 +1064,10 @@ pub struct SearchConfig {
     /// Path to a migemo dictionary file (or a directory holding one); tried before the default search paths
     #[serde(rename = "DictPath")]
     pub dict_path: Option<String>,
+    /// Path to C/Migemo's shared library (`migemo.dll` / `libmigemo.so.1`). Unset:
+    /// look next to rwf, in the settings folder and the usual package locations.
+    /// When it loads, it is used instead of the built-in engine (plan/8.10).
+    pub migemo_library: Option<String>,
     /// Search debounce interval in milliseconds
     #[serde(rename = "SearchDebounceMs", default = "default_search_debounce_ms")]
     pub search_debounce_ms: u64,
@@ -1058,6 +1095,7 @@ impl Default for SearchConfig {
             use_regex: false,
             use_migemo: false,
             dict_path: None,
+            migemo_library: None,
             search_debounce_ms: 150,
             pattern_rename_debounce_ms: 150,
             max_results: 1000,
@@ -1470,6 +1508,24 @@ mod tests {
         let cuda: AppConfig =
             serde_json::from_str(r#"{"ImagePreview": {"HwAccel": " cuda "}}"#).unwrap();
         assert_eq!(cuda.image_preview.hw_accel(), Some("cuda"));
+    }
+
+    #[test]
+    fn directory_reads_give_up_after_thirty_seconds_by_default() {
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(config.directory_read_timeout_ms, 30_000);
+        assert_eq!(
+            config.directory_read_timeout(),
+            Some(std::time::Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn a_zero_directory_read_timeout_means_no_limit() {
+        let config: AppConfig = serde_json::from_str(r#"{"DirectoryReadTimeoutMs": 0}"#).unwrap();
+
+        assert_eq!(config.directory_read_timeout(), None);
     }
 
     #[test]

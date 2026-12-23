@@ -341,6 +341,22 @@ impl HelpContent {
                             key: "Alt+Left/Right".to_string(),
                             description: "History navigation".to_string(),
                         },
+                        KeyBinding {
+                            key: "Shift+H".to_string(),
+                            description: "History list (type to search)".to_string(),
+                        },
+                        KeyBinding {
+                            key: "History: Tab/←→".to_string(),
+                            description: "Left/right pane".to_string(),
+                        },
+                        KeyBinding {
+                            key: "History: S-←→".to_string(),
+                            description: "Previous/next tab".to_string(),
+                        },
+                        KeyBinding {
+                            key: "History: *".to_string(),
+                            description: "All tabs".to_string(),
+                        },
                     ],
                 },
                 HelpSection {

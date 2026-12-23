@@ -334,48 +334,4 @@ mod tests {
         assert_eq!(search.include_pattern, None);
         assert_eq!(search.exclude_pattern, Some("*.bak".to_string()));
     }
-
-    #[test]
-    #[cfg(feature = "migemo")]
-    fn test_migemo_search_basic() {
-        // Test basic migemo search functionality
-        // Validates: Requirements 30.6
-        // Note: This test requires a migemo dictionary file to be present
-        let mut search = SearchModel::new();
-
-        // Try to load migemo dictionary
-        if search.load_migemo_dict_auto(None).is_ok() {
-            search.use_migemo = true;
-
-            let entries = vec![entry("日本.txt"), entry("nihon.txt"), entry("test.txt")];
-
-            // Search for "nihon" should match "日本.txt" and "nihon.txt"
-            search.query = "nihon".to_string();
-            search.filter_entries(&entries);
-
-            // Should match both files with Japanese and romaji
-            assert!(search.results.len() >= 1);
-            assert!(search.results.iter().any(|e| e.name == "nihon.txt"));
-            // May also match "日本.txt" if dictionary is loaded correctly
-        } else {
-            // Skip test if dictionary is not available
-            println!("Skipping migemo test: dictionary not found");
-        }
-    }
-
-    #[test]
-    #[cfg(feature = "migemo")]
-    fn test_migemo_toggle() {
-        // Test toggling migemo mode on and off
-        // Validates: Requirements 30.6
-        let mut search = SearchModel::new();
-
-        assert!(!search.use_migemo);
-
-        search.use_migemo = true;
-        assert!(search.use_migemo);
-
-        search.use_migemo = false;
-        assert!(!search.use_migemo);
-    }
 }

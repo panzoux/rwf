@@ -289,6 +289,14 @@ draws nothing). Its jump and undo probes are gone; the Create File/Directory nam
 directory. Startup config loading (`state/mod.rs`) is also outside both scans: it reads
 small local files that rwf cannot start without.
 
+**7-Zip.** Loading 7-Zip's library (`7z.dll` / `7z.so`, plan/8.11) is a blocking
+file-system operation too. It happens lazily inside archive jobs
+(`MultiFormatArchiveHandler` → `SevenZip::library()`), never at startup or on the input
+thread. Deciding whether Enter opens a file as an archive uses the name-only
+`backend::is_archive_name` / `ARCHIVE_SUFFIXES`; do not ask the library from a handler.
+The DLL must match rwf's bitness (a 64-bit rwf cannot load a 32-bit `7z.dll`); a
+mismatch only makes that candidate fail to load and is logged.
+
 ## 9. Config files layer over built-in defaults
 
 **Rule.** Every config file has an embedded built-in, and the user's file only overrides,
@@ -357,15 +365,32 @@ stating precisely, because the mechanism is not what the one-line rule suggests.
   `current_location` matches the job's location.
 
 So the operative rule is: **a transition that sets `is_loading = true` must also put
-`requesting_pane` on the spec.** `active_job_id` itself is then filled in by the main
-loop in `rwf-bin/src/app.rs` (~line 441), which is conditional on `requesting_pane`
-being present — that is the backstop for `ChangeLocation`/`NavigateHistory`, which set
-`is_loading` in the state layer but cannot reach the pane to set the id.
+`requesting_pane` on the spec, and leave the pane owning that job.** Use
+`AppState::begin_pane_read` (`handlers/navigation.rs`), which does both. The main loop
+in `rwf-bin/src/app.rs` also sets `active_job_id` from `requesting_pane` when it submits
+a queued read.
+
+Three rules follow from the pane owning its read (8.12 T4):
+
+- **A navigation reuses a running read.** `begin_pane_read` starts no job when a read of
+  the same location for the same pane is running (not a poll, not being cancelled); the
+  pane takes that job's id. So a transition that loads a directory may return no job at
+  all. The exception is the re-read after a file operation (`panes_to_refresh` in
+  `app.rs`), which always starts a new one: an earlier read can list the old contents.
+- **A transition that stops waiting must disown the read.** Showing a cached listing, or
+  moving a pane without starting a read, clears `active_job_id`
+  (`PaneModel::show_cached_listing` / `disown_read`). Otherwise the old read's result
+  lands in the new directory.
+- **A superseded read changes nothing.** If the pane is elsewhere or owns another job
+  when a read finishes, its listing only goes to the cache, and its failure starts no
+  fallback search, raises no dialog and leaves `is_loading` alone. The
+  `ResolveFallbackPath` result likewise applies only to a pane still at the failed
+  location with no read of its own, and moves the tab that asked, not the active one.
 
 Audited during this pass: every site that sets `is_loading` (`navigation.rs`,
-`view.rs`, `job.rs`, `tab.rs`) sets `requesting_pane` too. `SyncPanes` and `SwapPanes`
-in `handlers/advanced.rs` deliberately set neither and ride the fallback — correct
-today, because they also never set `is_loading`.
+`view.rs`, `tab.rs`) sets `requesting_pane` too. `SyncPanes` and `SwapPanes`
+in `handlers/advanced.rs` deliberately set neither and ride the fallback — correct,
+because they disown the pane's read and never set `is_loading`.
 
 Not guarded, because the only faithful guard is behavioural: drive each
 directory-loading transition through `update_state` against a real temp tree and
@@ -395,7 +420,7 @@ is left to the existing per-handler tests.
   (root `Cargo.toml`), with tests exempted via `clippy.toml`. The Phase M ratchet is
   complete: there are now **zero** `#![allow(clippy::unwrap_used)]` escapes left in
   the tree, so the lint is unconditional.
-- **`unsafe_code = "deny"`** workspace-wide, with `rwf-lib/src/volume_info.rs` the
-  only scoped allow.
+- **`unsafe_code = "deny"`** workspace-wide, with `rwf-lib/src/volume_info.rs`,
+  `rwf-winmenu/src/imp.rs` and the `rwf-7zlib` crate (7-Zip FFI) the only scoped allows.
 - **Formatting and lints** — `cargo fmt --all -- --check` and
   `cargo clippy --all-targets -- -D warnings` both run in CI on a pinned toolchain.

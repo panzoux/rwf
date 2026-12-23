@@ -39,7 +39,7 @@ mod tests {
         let mut state = test_state();
         open_dialog(&mut state);
         let dialog = state.dialogs.current().expect("dialog must be open");
-        assert_eq!(dialog.title, "Jump to File");
+        assert_eq!(dialog.title, "Jump to File [depth 4]");
     }
 
     // ---- Initial state ------------------------------------------------------

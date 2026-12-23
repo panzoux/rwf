@@ -4,7 +4,6 @@
 
 use tracing::debug;
 
-use crate::backend::ArchiveHandler;
 use crate::keybindings::Action;
 #[cfg(test)]
 use crate::keybindings::{check_keybindings_content_duplicates, format_key_event, KeyBindings};
@@ -19,17 +18,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// Uses suffix matching rather than Path::extension() to support double
 /// extensions like .tar.gz.
 fn is_archive(location: &crate::model::Location) -> bool {
-    let path_str = location.display_path();
-    let name = path_str.to_lowercase();
-    name.ends_with(".zip")
-        || name.ends_with(".7z")
-        || name.ends_with(".tar")
-        || name.ends_with(".tgz")
-        || name.ends_with(".tar.gz")
-        || name.ends_with(".rar")
-        || name.ends_with(".iso")
-        || name.ends_with(".lzh")
-        || name.ends_with(".lha")
+    crate::backend::is_archive_name(&location.display_path())
 }
 
 fn delete_job_name(targets: &[Location]) -> String {
@@ -254,9 +243,7 @@ pub fn action_to_transitions(state: &AppState, action: &Action) -> Vec<Transitio
                     }]
                 } else {
                     // Check if this is an archive file
-                    use crate::backend::MultiFormatArchiveHandler;
-                    let handler = MultiFormatArchiveHandler::new();
-                    if handler.is_archive(&entry.name) {
+                    if crate::backend::is_archive_name(&entry.name) {
                         debug!("EnterDirectory: entering archive {}", entry.name);
                         // Enter archive as virtual folder
                         let archive_location = Location::Archive {
@@ -350,23 +337,19 @@ pub fn action_to_transitions(state: &AppState, action: &Action) -> Vec<Transitio
                         pane: state.ui.active_pane,
                         location: entry.location.clone(),
                     }]
+                } else if crate::backend::is_archive_name(&entry.name) {
+                    let archive_location = Location::Archive {
+                        archive_path: Box::new(entry.location.clone()),
+                        inner_path: std::path::PathBuf::new(),
+                    };
+                    vec![Transition::ChangeLocation {
+                        pane: state.ui.active_pane,
+                        location: archive_location,
+                    }]
                 } else {
-                    use crate::backend::MultiFormatArchiveHandler;
-                    let handler = MultiFormatArchiveHandler::new();
-                    if handler.is_archive(&entry.name) {
-                        let archive_location = Location::Archive {
-                            archive_path: Box::new(entry.location.clone()),
-                            inner_path: std::path::PathBuf::new(),
-                        };
-                        vec![Transition::ChangeLocation {
-                            pane: state.ui.active_pane,
-                            location: archive_location,
-                        }]
-                    } else {
-                        vec![Transition::OpenWithSystem {
-                            path: entry.location.display_path(),
-                        }]
-                    }
+                    vec![Transition::OpenWithSystem {
+                        path: entry.location.display_path(),
+                    }]
                 }
             } else {
                 vec![]
@@ -387,46 +370,42 @@ pub fn action_to_transitions(state: &AppState, action: &Action) -> Vec<Transitio
             direction: crate::state::HistoryDirection::Forward,
         }],
         Action::ShowHistoryDialog => {
-            let active_pane = state.ui.active_pane;
-            let tab_index = state.tabs.active_index;
-            let tab = state.current_tab();
-
-            let build_entries =
-                |pane: crate::model::ui::ActivePane| -> (Vec<crate::model::Location>, usize) {
-                    let (stack, _) = tab.history.stack_and_pos(pane);
-                    let current_loc = match pane {
-                        crate::model::ui::ActivePane::Left => {
-                            tab.left_pane.current_location.clone()
+            // Every tab's history is copied now; the dialog switches between them.
+            let tabs = state
+                .tabs
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let pane = |side, current: &crate::model::Location| {
+                        let mut entries = tab.history.stack_and_pos(side).0.to_vec();
+                        if entries.last() != Some(current) {
+                            entries.push(current.clone());
                         }
-                        crate::model::ui::ActivePane::Right => {
-                            tab.right_pane.current_location.clone()
+                        crate::dialog::HistoryPane {
+                            current_pos: entries.len().saturating_sub(1),
+                            entries,
                         }
                     };
-                    let mut entries = stack.to_vec();
-                    if entries.last() != Some(&current_loc) {
-                        entries.push(current_loc);
+                    crate::dialog::HistoryTab {
+                        left: pane(
+                            crate::model::ui::ActivePane::Left,
+                            &tab.left_pane.current_location,
+                        ),
+                        right: pane(
+                            crate::model::ui::ActivePane::Right,
+                            &tab.right_pane.current_location,
+                        ),
                     }
-                    let pos = entries.len().saturating_sub(1);
-                    (entries, pos)
-                };
+                })
+                .collect();
 
-            let (left_entries, left_pos) = build_entries(crate::model::ui::ActivePane::Left);
-            let (right_entries, right_pos) = build_entries(crate::model::ui::ActivePane::Right);
-
-            if left_entries.is_empty() && right_entries.is_empty() {
-                vec![]
-            } else {
-                vec![Transition::ShowDialog {
-                    dialog: crate::dialog::Dialog::history_dialog(
-                        tab_index,
-                        active_pane,
-                        left_entries,
-                        left_pos,
-                        right_entries,
-                        right_pos,
-                    ),
-                }]
-            }
+            vec![Transition::ShowDialog {
+                dialog: crate::dialog::Dialog::history_dialog(
+                    tabs,
+                    state.tabs.active_index,
+                    state.ui.active_pane,
+                ),
+            }]
         }
         Action::ToggleMark => {
             if let Some(entry) = state.active_pane().current_entry() {
@@ -1648,6 +1627,9 @@ mod jump_to_path_tests;
 
 #[cfg(test)]
 mod jump_to_file_tests;
+
+#[cfg(test)]
+mod jump_depth_tests;
 
 #[cfg(test)]
 mod sorting_tests;

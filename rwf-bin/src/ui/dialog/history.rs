@@ -7,155 +7,118 @@ use ratatui::{layout::Rect, style::Modifier, widgets::Paragraph, Frame};
 
 use crate::ui::smart_truncate;
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rwf_lib::dialog::{Dialog, DialogContent, HistoryDialogContent};
+use rwf_lib::model::ui::ActivePane;
+use rwf_lib::model::SearchModel;
 
+use super::frame::{hit_status, render_selector_layout};
 use super::DialogAction;
 
-/// Handle key input: Up/Down/j/k navigate, Tab/Left/Right/h/l switch pane,
-/// Enter jumps, Esc cancels. Takes the whole `Dialog` (not just its content)
-/// because pane switching also updates the dialog's title.
-pub(super) fn handle_input(dialog: &mut Dialog, key: KeyEvent) -> DialogAction {
-    use crossterm::event::KeyCode;
-    use rwf_lib::model::ui::ActivePane;
+/// Rows moved by PageUp / PageDown, as in the jump dialogs.
+const PAGE: usize = 10;
 
-    // ── Pane switch (Tab, Left arrow, Right arrow, h, l) ──────────────
-    let switch_to: Option<ActivePane> = match key.code {
-        KeyCode::Tab => {
-            let cur =
-                if let DialogContent::HistoryDialog(HistoryDialogContent { active_pane, .. }) =
-                    &dialog.content
-                {
-                    *active_pane
-                } else {
-                    unreachable!()
-                };
-            Some(match cur {
-                ActivePane::Left => ActivePane::Right,
-                ActivePane::Right => ActivePane::Left,
-            })
-        }
-        KeyCode::Left | KeyCode::Char('h') => Some(ActivePane::Left),
-        KeyCode::Right | KeyCode::Char('l') => Some(ActivePane::Right),
-        _ => None,
-    };
-
-    if let Some(new_pane) = switch_to {
-        // update content
-        if let DialogContent::HistoryDialog(HistoryDialogContent { active_pane, .. }) =
-            &mut dialog.content
-        {
-            *active_pane = new_pane;
-        }
-        // update title separately (no borrow conflict — different fields)
-        let pane_label = match new_pane {
-            ActivePane::Left => "Left",
-            ActivePane::Right => "Right",
-        };
-        if let Some(bar) = dialog.title.rfind('|') {
-            let prefix = dialog.title[..bar].to_string();
-            dialog.title = format!("{}| {}]", prefix, pane_label);
-        }
+/// Handle key input: incremental search, `↑↓`/Home/End/Page movement,
+/// Tab/`←→` switch pane, `Shift+←→` switch tab, `*` all tabs. Takes the whole
+/// `Dialog` because the title follows the view.
+pub(super) fn handle_input(
+    dialog: &mut Dialog,
+    key: KeyEvent,
+    search: Option<&SearchModel>,
+) -> DialogAction {
+    let fallback = SearchModel::new();
+    let search = search.unwrap_or(&fallback);
+    let DialogContent::HistoryDialog(history) = &mut dialog.content else {
         return DialogAction::None;
-    }
-
-    // ── Cursor navigation ──────────────────────────────────────────────
-    if let DialogContent::HistoryDialog(HistoryDialogContent {
-        left_entries,
-        right_entries,
-        left_selected,
-        right_selected,
-        active_pane,
-        ..
-    }) = &mut dialog.content
-    {
-        let (sel, total) = match active_pane {
-            ActivePane::Left => (left_selected, left_entries.len()),
-            ActivePane::Right => (right_selected, right_entries.len()),
-        };
-        match key.code {
-            KeyCode::Esc => return DialogAction::Cancel,
-            KeyCode::Enter => return DialogAction::Confirm,
-            KeyCode::Up | KeyCode::Char('k') => {
-                if *sel + 1 < total {
-                    *sel += 1;
-                }
+    };
+    let chorded = key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+    let last = history.filtered_rows(search).len().saturating_sub(1);
+    match key.code {
+        KeyCode::Esc => return DialogAction::Cancel,
+        KeyCode::Enter => return DialogAction::Confirm,
+        KeyCode::Left if key.modifiers == KeyModifiers::SHIFT => history.step_tab(false),
+        KeyCode::Right if key.modifiers == KeyModifiers::SHIFT => history.step_tab(true),
+        KeyCode::Left => history.show_side(ActivePane::Left),
+        KeyCode::Right => history.show_side(ActivePane::Right),
+        KeyCode::Tab => history.toggle_side(),
+        KeyCode::Up => history.selected_index = history.selected_index.saturating_sub(1),
+        KeyCode::Down => history.selected_index = (history.selected_index + 1).min(last),
+        KeyCode::PageUp => history.selected_index = history.selected_index.saturating_sub(PAGE),
+        KeyCode::PageDown => history.selected_index = (history.selected_index + PAGE).min(last),
+        KeyCode::Home => history.selected_index = 0,
+        KeyCode::End => history.selected_index = last,
+        KeyCode::Backspace => {
+            if history.filter.pop().is_some() {
+                history.selected_index = 0;
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if *sel > 0 {
-                    *sel -= 1;
-                }
-            }
-            KeyCode::Home | KeyCode::Char('g') => {
-                *sel = total.saturating_sub(1);
-            }
-            KeyCode::End | KeyCode::Char('G') => {
-                *sel = 0;
-            }
-            _ => {}
         }
+        // Ctrl+K: clear search (also raw \x0b from the Windows Console API),
+        // keeping the row as the other filterable dialogs do.
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            history.filter.clear()
+        }
+        KeyCode::Char('\x0b') => history.filter.clear(),
+        KeyCode::Char('*') if !chorded => history.toggle_all_tabs(),
+        KeyCode::Char(c) if !chorded => {
+            history.filter.push(c);
+            history.selected_index = 0;
+        }
+        _ => {}
     }
+    let last = history.filtered_rows(search).len().saturating_sub(1);
+    history.selected_index = history.selected_index.min(last);
+    dialog.title = history.title();
     DialogAction::None
 }
 
 pub(super) fn render_history_dialog(
     frame: &mut Frame,
     area: Rect,
-    entries: &[rwf_lib::model::Location],
-    selected_index: usize,
-    current_pos: usize,
+    history: &HistoryDialogContent,
+    search: &SearchModel,
 ) {
     let base_style = crate::ui::dialog::common::DIALOG_TEXT;
-    let hint_style = crate::ui::dialog::common::DIALOG_DIM;
     let selected_style = crate::ui::dialog::common::DIALOG_SELECTED.add_modifier(Modifier::BOLD);
     let current_marker_style =
         crate::ui::dialog::common::DIALOG_ACCENT_YELLOW.add_modifier(Modifier::BOLD);
 
-    let item_width = area.width.saturating_sub(4) as usize;
-
-    // Hint line at the bottom
-    let hint_y = area.y + area.height.saturating_sub(1);
-    frame.render_widget(
-        Paragraph::new("Enter: jump  Esc: cancel  ↑↓: navigate").style(hint_style),
-        Rect::new(area.x + 2, hint_y, item_width as u16, 1),
+    let rows = history.filtered_rows(search);
+    let list = render_selector_layout(
+        frame,
+        area,
+        &history.filter,
+        &hit_status(rows.len(), false),
+        "[Enter] Go [Tab/←→] Side [S-←→] Tab [*] All [Esc] Cancel",
     );
 
-    // Entries (oldest at bottom, newest at top — reversed display)
-    // visible_area: all rows except the last hint line
-    let list_height = area.height.saturating_sub(1) as usize;
-    let total = entries.len();
+    let list_height = usize::from(list.height);
+    let selected = history.selected_index.min(rows.len().saturating_sub(1));
+    let scroll_start = (selected + 1).saturating_sub(list_height);
 
-    // Compute scroll window so selected_index stays visible (reversed display)
-    // Display index = total - 1 - entry_index (newest at row 0)
-    let display_selected = total.saturating_sub(1).saturating_sub(selected_index);
-    let scroll_start = if display_selected >= list_height {
-        display_selected + 1 - list_height
-    } else {
-        0
-    };
-
-    for row in 0..list_height {
-        let display_idx = scroll_start + row;
-        if display_idx >= total {
-            break;
-        }
-        // Convert display index back to stack index (reversed)
-        let entry_idx = total - 1 - display_idx;
-        let entry = &entries[entry_idx];
-        let path_str = smart_truncate(&entry.display_path(), item_width.saturating_sub(3), "…");
-
-        let (prefix, row_style) = if entry_idx == selected_index {
+    for (row, (index, entry)) in rows
+        .iter()
+        .enumerate()
+        .skip(scroll_start)
+        .take(list_height)
+        .enumerate()
+    {
+        let path = smart_truncate(
+            &entry.location.display_path(),
+            usize::from(list.width).saturating_sub(2),
+            "…",
+        );
+        let (prefix, style) = if index == selected {
             (">", selected_style)
-        } else if entry_idx == current_pos {
+        } else if history.is_current_position(entry) {
             ("*", current_marker_style)
         } else {
             (" ", base_style)
         };
-
-        let line = format!("{} {}", prefix, path_str);
         frame.render_widget(
-            Paragraph::new(line).style(row_style),
-            Rect::new(area.x + 2, area.y + row as u16, item_width as u16, 1),
+            Paragraph::new(format!("{prefix} {path}")).style(style),
+            Rect::new(list.x, list.y + row as u16, list.width, 1),
         );
     }
 }

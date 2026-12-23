@@ -9,7 +9,7 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::job::{JobSpec, OpResult, SuccessData};
+    use crate::job::{JobKind, JobOrigin, JobSpec, OpResult, SuccessData};
     use crate::model::ActivePane;
     use crate::state::{update_state, AppState, Transition};
     use crate::test_utils::test_state;
@@ -36,6 +36,20 @@ mod tests {
         spec
     }
 
+    /// The second read `app.rs` starts after a file operation (`panes_to_refresh`):
+    /// never reused, and the pane moves to it. A manual refresh would wait for the
+    /// first one instead (8.12 T4).
+    fn reread_left(state: &mut AppState) -> JobSpec {
+        let tab_id = state.current_tab().id;
+        let location = state.current_tab().left_pane.current_location.clone();
+        let spec = JobSpec::new(JobKind::ReadDirectory { location })
+            .with_requesting_pane(tab_id, ActivePane::Left)
+            .with_origin(JobOrigin::Refresh);
+        state.current_tab_mut().left_pane.active_job_id = Some(spec.id);
+        submit(state, &spec);
+        spec
+    }
+
     fn complete_empty(state: &mut AppState, spec: &JobSpec) {
         update_state(
             state,
@@ -56,7 +70,7 @@ mod tests {
     fn a_refresh_during_a_read_settles_when_both_finish_in_order() {
         let mut state = test_state();
         let first = refresh_left(&mut state);
-        let second = refresh_left(&mut state);
+        let second = reread_left(&mut state);
 
         complete_empty(&mut state, &first);
         complete_empty(&mut state, &second);
@@ -68,7 +82,7 @@ mod tests {
     fn a_refresh_during_a_read_settles_when_the_second_finishes_first() {
         let mut state = test_state();
         let first = refresh_left(&mut state);
-        let second = refresh_left(&mut state);
+        let second = reread_left(&mut state);
 
         complete_empty(&mut state, &second);
         complete_empty(&mut state, &first);
@@ -80,7 +94,7 @@ mod tests {
     fn the_superseding_read_is_tracked_by_the_job_manager() {
         let mut state = test_state();
         let _first = refresh_left(&mut state);
-        let second = refresh_left(&mut state);
+        let second = reread_left(&mut state);
 
         assert!(state.jobs.active.contains_key(&second.id));
     }

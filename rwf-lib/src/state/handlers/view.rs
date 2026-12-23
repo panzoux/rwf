@@ -74,6 +74,10 @@ impl AppState {
                         (tab.right_pane.current_location.clone(), &mut tab.right_pane)
                     }
                 };
+                // Pressed while the pane is still loading: wait for that read.
+                if pane_model.is_loading {
+                    return Some(self.begin_pane_read(tab_id, *pane, location));
+                }
                 let job_spec = JobSpec::new(crate::job::JobKind::ReadDirectory { location })
                     .with_requesting_pane(tab_id, *pane);
                 pane_model.is_loading = true;

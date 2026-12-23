@@ -64,6 +64,7 @@
     "UseRegex": false,
     "UseMigemo": false,
     "DictPath": null,
+    "MigemoLibrary": null,
     "SearchDebounceMs": 150,
     "PatternRenameDebounceMs": 150,
     "MaxResults": 1000
@@ -90,7 +91,8 @@
   "Archive": {
     "DefaultFormat": "ZIP",
     "CompressionLevel": 6,
-    "LastArchiveName": ""
+    "LastArchiveName": "",
+    "SevenZipLibrary": ""
   },
   "JobManager": {
     "MaxSimultaneousJobs": 4,
@@ -130,6 +132,7 @@
   },
   "PollingIntervalMs": 1000,
   "PollingDisableAfterMs": 30000,
+  "DirectoryReadTimeoutMs": 30000,
   "ViewerLargeFileThresholdMb": 100,
   "MagicByteDetectionEnabled": true,
   "Trash": {

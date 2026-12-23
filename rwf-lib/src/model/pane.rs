@@ -102,6 +102,23 @@ impl PaneModel {
         found
     }
 
+    /// Show a listing taken from the cache. The pane stops waiting for whatever it
+    /// was reading: that read belongs to a directory no longer shown.
+    pub(crate) fn show_cached_listing(&mut self, entries: Vec<FileEntry>) {
+        self.disown_read();
+        self.raw_entries = entries.clone();
+        self.entries = entries;
+        self.apply_sort();
+        self.apply_current_filter();
+    }
+
+    /// Stop waiting for a pane read, and for the cursor move it was to make.
+    pub(crate) fn disown_read(&mut self) {
+        self.active_job_id = None;
+        self.pending_cursor_name = None;
+        self.is_loading = false;
+    }
+
     /// Apply a completed read of `location` (Phase 7.5 T1). Returns whether what the pane
     /// shows changed.
     ///
@@ -137,8 +154,17 @@ impl PaneModel {
         // so an identical read can still have something to show.
         let needs_refill = self.entries.is_empty() && !incoming.is_empty();
         if !changed && !needs_refill {
-            self.pending_cursor_name = None;
-            return false;
+            // A poll may have listed a just-created directory before the refresh
+            // that was to put the cursor on it.
+            let pending = self.pending_cursor_name.take();
+            let Some(pos) =
+                pending.and_then(|name| self.entries.iter().position(|e| e.name == name))
+            else {
+                return false;
+            };
+            self.cursor = pos;
+            self.update_scroll(visible_height, scroll_margin);
+            return true;
         }
 
         // Only a cursor on an entry of the directory just read can be "its file".
