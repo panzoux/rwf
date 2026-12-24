@@ -115,7 +115,7 @@ pub struct BackgroundJob {
     pub id: BackgroundJobId,              // UI identifier (contains JobId + short_id)
     pub name: String,                      // Display name
     pub status: JobStatus,
-    pub progress_percent: f64,             // 0.0 to 100.0
+    pub progress_percent: f64,             // 0.0 to 1.0
     pub progress_message: String,
     pub current_operation_detail: String,
     pub start_time: SystemTime,

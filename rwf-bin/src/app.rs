@@ -1420,8 +1420,9 @@ impl App {
                                 self.reload_keybindings();
                             }
                             if let Some(job_spec) = confirmed_job {
-                                // For Delete/MoveToTrash/EmptyTrash/RestoreFromTrash jobs confirmed via dialog, register background job for task panel logs
-                                let delete_or_trash_job_name = match &job_spec.kind {
+                                // Register the file operations confirmed via dialog as background jobs: that
+                                // is what lists them in the job manager and logs them in the task panel.
+                                let background_job_name = match &job_spec.kind {
                                     JobKind::Delete { targets } => {
                                         Some(crate::ui::dialog::delete_job_name(targets))
                                     }
@@ -1431,6 +1432,12 @@ impl App {
                                     JobKind::EmptyTrash { .. } => Some("Empty trash".to_string()),
                                     JobKind::RestoreFromTrash { records } => {
                                         Some(crate::ui::dialog::restore_job_name(records))
+                                    }
+                                    JobKind::ExtractArchive { archive, .. } => {
+                                        Some(crate::ui::dialog::extract_job_name(archive))
+                                    }
+                                    JobKind::CreateArchive { dest, .. } => {
+                                        Some(crate::ui::dialog::create_archive_job_name(dest))
                                     }
                                     JobKind::ExecuteReversal {
                                         operation_name,
@@ -1443,7 +1450,7 @@ impl App {
                                     )),
                                     _ => None,
                                 };
-                                if let Some(job_name) = delete_or_trash_job_name {
+                                if let Some(job_name) = background_job_name {
                                     let tab_id = self.state.current_tab().id;
                                     let tab_name = format!(
                                         "{}|{}",
@@ -5271,6 +5278,106 @@ mod custom_function_selector_menu_tests {
                 JobKind::ExecuteCustomFunction { command, .. } if command.contains("rwf")
             )),
             "the command must run with the typed text"
+        );
+    }
+}
+
+/// Extracting or creating an archive must be listed like any other file operation:
+/// the job manager is the only place to see and cancel it.
+#[cfg(test)]
+mod archive_job_panel_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use rwf_lib::dialog::Dialog;
+    use rwf_lib::Location;
+
+    /// The name of the background job after pressing Enter in `dialog`.
+    fn confirmed_job_name(dialog: Dialog) -> Option<String> {
+        let mut state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        state.dialogs.push(dialog);
+        let mut app =
+            App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+        app.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let job = app.state.background_jobs.get_all_jobs().next()?;
+        assert!(app.state.jobs.active.contains_key(&job.id.uuid));
+        Some(job.name.clone())
+    }
+
+    fn local(path: &str) -> Location {
+        Location::Local(std::path::PathBuf::from(path))
+    }
+
+    #[tokio::test]
+    async fn confirming_an_extraction_registers_a_background_job() {
+        let dialog = Dialog::extraction_confirm(local("/a/photos.zip"), local("/b"), 3);
+        assert_eq!(
+            confirmed_job_name(dialog).as_deref(),
+            Some("Extract 'photos.zip'")
+        );
+
+        let folder = Location::Archive {
+            archive_path: Box::new(local("/a/photos.zip")),
+            inner_path: "2026/may".into(),
+        };
+        let dialog = Dialog::extraction_confirm(folder, local("/b"), 3);
+        assert_eq!(confirmed_job_name(dialog).as_deref(), Some("Extract 'may'"));
+    }
+
+    /// "Terminate Job" (or `c`) used to close the dialog and nothing else, for every
+    /// kind of job.
+    #[tokio::test]
+    async fn terminating_a_job_in_the_job_manager_cancels_that_job() {
+        let state = rwf_lib::AppState::new(rwf_lib::AppConfig::default());
+        let mut app =
+            App::with_state_and_keybindings(state, false, rwf_lib::KeyBindings::default());
+        let specs: Vec<_> = (0..3)
+            .map(|i| {
+                let spec = JobSpec::new(JobKind::Delete { targets: vec![] });
+                app.state.background_jobs.start_job(
+                    format!("job {i}"),
+                    String::new(),
+                    0,
+                    String::new(),
+                    spec.clone(),
+                );
+                app.state.jobs.start_job(spec.clone());
+                spec
+            })
+            .collect();
+        // Finished jobs are listed last, so the rows are: job 1, job 2, job 0.
+        app.state.background_jobs.mark_job_completed(specs[0].id);
+
+        app.state.dialogs.push(Dialog::job_manager());
+        for code in [KeyCode::Down, KeyCode::Char('c')] {
+            app.handle_key_event(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+
+        let cancelled: Vec<_> = specs
+            .iter()
+            .map(|s| s.cancel_token.is_cancelled())
+            .collect();
+        assert_eq!(cancelled, [false, false, true]);
+        assert!(app.state.dialogs.is_empty());
+
+        let done = rwf_lib::state::update_state(
+            &mut app.state,
+            Transition::AcknowledgeCancel {
+                job_id: specs[2].id,
+            },
+        );
+        assert!(done.task_panel_logs[0].ends_with("job 2: [WARN] Cancelled"));
+    }
+
+    #[tokio::test]
+    async fn confirming_a_compression_registers_a_background_job() {
+        let edit_mode = rwf_lib::AppConfig::default().text_input.edit_mode;
+        let mut dialog = Dialog::compression(vec![local("/a/photos")], edit_mode);
+        if let rwf_lib::dialog::DialogContent::Compression(compression) = &mut dialog.content {
+            compression.archive_name = "photos.zip".to_string();
+        }
+        assert_eq!(
+            confirmed_job_name(dialog).as_deref(),
+            Some("Create archive 'photos.zip'")
         );
     }
 }

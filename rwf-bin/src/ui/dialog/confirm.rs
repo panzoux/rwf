@@ -97,6 +97,24 @@ pub fn trash_job_name(targets: &[rwf_lib::Location]) -> String {
     }
 }
 
+/// Job name for extracting an archive, or a folder inside one.
+pub fn extract_job_name(archive: &rwf_lib::Location) -> String {
+    let name = archive.file_name();
+    format!(
+        "Extract '{}'",
+        name.unwrap_or_else(|| archive.display_path())
+    )
+}
+
+/// Job name for creating the archive `dest`.
+pub fn create_archive_job_name(dest: &rwf_lib::Location) -> String {
+    let name = dest.file_name();
+    format!(
+        "Create archive '{}'",
+        name.unwrap_or_else(|| dest.display_path())
+    )
+}
+
 /// Build a human-readable job name for a restore-from-trash operation. Shows the full
 /// destination path (not just the filename) for a single record — this label is reused
 /// verbatim for the "[OK]"/"[NG]" completion log, which is the only place a user can
@@ -1004,6 +1022,30 @@ pub fn process_dialog_confirmation(state: &mut rwf_lib::AppState) -> Option<rwf_
                     return Some(job_spec);
                 }
             },
+            // Field 2 is "Terminate Job"; the others only close the dialog.
+            DialogContent::JobManager(rwf_lib::dialog::JobManagerContent {
+                selected_index,
+                focused_field: 2,
+            }) => {
+                let selected = state
+                    .background_jobs
+                    .listed_jobs()
+                    .get(*selected_index)
+                    .filter(|job| job.is_active())
+                    .map(|job| (job.id, job.name.clone()));
+                if let Some((id, name)) = selected {
+                    // The job reports back once it has stopped (`AcknowledgeCancel`),
+                    // unless no pool runs it.
+                    if !state.jobs.request_cancel(id.uuid) {
+                        state.background_jobs.cancel_job(id.uuid);
+                    }
+                    state.pending_confirmation_logs.push(format!(
+                        "{} [Job {}] {name}: Cancelling",
+                        chrono::Local::now().format("[%H:%M:%S]"),
+                        id.short_id
+                    ));
+                }
+            }
             _ => {
                 debug!("Unknown dialog content type");
             }

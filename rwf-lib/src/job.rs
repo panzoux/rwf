@@ -573,6 +573,7 @@ pub struct BackgroundJob {
     pub name: String,
     pub description: String,
     pub status: JobStatus,
+    /// 0.0 to 1.0, despite the name.
     pub progress_percent: f64,
     pub progress_message: String,
     pub current_operation_detail: String,

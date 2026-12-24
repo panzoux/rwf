@@ -71,7 +71,12 @@ pub fn render_job_manager_dialog(
     let colors = &state.config.display.colors;
 
     // Get all jobs
-    let jobs: Vec<BackgroundJob> = state.background_jobs.get_all_jobs().cloned().collect();
+    let jobs: Vec<BackgroundJob> = state
+        .background_jobs
+        .listed_jobs()
+        .into_iter()
+        .cloned()
+        .collect();
 
     // Split area using constraints (buttons WITHIN content area - Part 1.3)
     // Constraints: [0]=Spacing, [1]=Job List, [2]=Detail label,

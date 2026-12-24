@@ -193,7 +193,7 @@ fn extract_iso_single_file(
     archive_path: &std::path::Path,
     inner_path: &std::path::Path,
     dest_path: &std::path::Path,
-    _cancel_token: &CancellationToken,
+    cancel_token: &CancellationToken,
 ) -> Result<()> {
     let iso = open_iso(archive_path)?;
     let iso_path = format!("/{}", inner_path.to_string_lossy().replace('\\', "/"));
@@ -206,8 +206,7 @@ fn extract_iso_single_file(
                 std::fs::create_dir_all(p)?;
             }
             let mut reader = f.read();
-            let mut out = std::fs::File::create(dest_path)?;
-            std::io::copy(&mut reader, &mut out)?;
+            super::extract_file_to(&mut reader, dest_path, cancel_token)?;
             Ok(())
         }
         Some(iso9660::DirectoryEntry::Directory(_)) => anyhow::bail!("Path is a directory"),
@@ -263,8 +262,7 @@ fn extract_iso_dir_recursive(
             .map_err(|e| anyhow::anyhow!("ISO navigate error: {}", e))?
         {
             let mut reader = f.read();
-            let mut out = std::fs::File::create(&out_path)?;
-            std::io::copy(&mut reader, &mut out)?;
+            super::extract_file_to(&mut reader, &out_path, cancel_token)?;
         }
     }
     Ok(())
