@@ -96,14 +96,10 @@
     },
     {
       "Name": "edit colors file",
-      "Command": "echo %APPDATA%\\rwf\\colors.json",
+      "Command": "echo ${RWF_COLORS_FILE}",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open colors.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/colors.json" },
-        "macos": { "Command": "echo $~/.config/rwf/colors.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit keybindings file",

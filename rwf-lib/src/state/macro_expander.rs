@@ -147,7 +147,14 @@ impl MacroExpander {
         });
 
         // Expand environment variables
-        self.expand_env_vars(&command)
+        command = self.expand_env_vars(&command);
+
+        // The colour file rwf reads. Spelt like a variable, not a letter: `$C` would
+        // shadow every bare `$C…` environment variable.
+        self.expand_macro(&command, "${RWF_COLORS_FILE}", || {
+            let manager = crate::config::ConfigManager::new();
+            manager.colors_path().display().to_string()
+        })
     }
 
     /// Expand `$V"VARNAME"` patterns — cross-platform env var expansion (TWF-compatible).
@@ -296,6 +303,26 @@ mod tests {
     use crate::state::AppConfig;
     use std::path::PathBuf;
     use std::time::SystemTime;
+
+    #[test]
+    fn edit_colors_file_names_the_file_rwf_reads() {
+        let state = AppState::new(AppConfig::default());
+        let json = include_str!("../../resources/default_custom_functions.json");
+        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        let function = json["Functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["Name"] == "edit colors file")
+            .unwrap();
+        let command = function["Command"].as_str().unwrap();
+
+        let expected = crate::config::ConfigManager::new();
+        assert_eq!(
+            MacroExpander::new().expand_template(&state, command),
+            format!("echo {}", expected.colors_path().display())
+        );
+    }
 
     fn create_test_state() -> AppState {
         let config = AppConfig::default();

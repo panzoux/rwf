@@ -392,6 +392,11 @@ of the six hues. A key or name rwf does not know is listed in the load report (`
 
 Colours used to be set under `Display` in `config.json`. That still works; a colour that is
 also in `colors.json` is taken from there. "edit colors file" in the config menu opens the file.
+If you have your own `menu_config.json`, add the entry to it; the function itself is built in:
+
+```json
+{ "Name": "edit colors file", "Action": "edit colors file" }
+```
 
 ### Migemo (romaji → Japanese file names)
 
@@ -531,6 +536,7 @@ Custom functions allow you to define shell commands with macro expansion. rwf sh
 | `$V"NAME"` | Environment variable | `$V"APPDATA"` → the value of `APPDATA` (empty if unset) |
 | `$~` | Home directory | User's home directory |
 | `$#` | File count | Number of files in active pane |
+| `${RWF_COLORS_FILE}` | Colour file in use | Full path of the `colors.json` rwf reads, on every OS |
 
 The four `$M...` macros are `$M` + **what** (`F` = file name, `P` = full path) +
 **how** (`S` = shell form, `L` = list form). All four fall back to the cursor entry
