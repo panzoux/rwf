@@ -10,6 +10,10 @@
       "Action": "edit config file"
     },
     {
+      "Name": "edit colors file",
+      "Action": "edit colors file"
+    },
+    {
       "Name": "edit keybindings file",
       "Action": "edit keybindings file"
     },

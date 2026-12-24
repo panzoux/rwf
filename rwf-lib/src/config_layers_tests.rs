@@ -418,6 +418,84 @@ fn an_unbound_key_is_not_reported_as_a_broken_duplicate_check() {
 // A fully exported file behaves the same as having no file
 // ---------------------------------------------------------------------------
 
+/// The colours after laying `text` as colors.json over `base`, and the load result.
+fn colors_over(
+    base: &ColorScheme,
+    text: &str,
+    layering: ConfigLayering,
+) -> (ColorScheme, ConfigLoadResult) {
+    let dir = TempDir::new().expect("tempdir");
+    write(&dir, "colors.json", text);
+    let mut colors = base.clone();
+    let result = load_colors(manager(&dir).colors_path(), layering, &mut colors);
+    (colors, result)
+}
+
+/// Colours a config.json from before colors.json existed may hold.
+fn config_json_colors() -> ColorScheme {
+    ColorScheme {
+        directory_color: "Magenta".to_string(),
+        ok_color: "Cyan".to_string(),
+        ..ColorScheme::default()
+    }
+}
+
+#[test]
+fn colors_json_overrides_config_json_field_by_field() {
+    let base = config_json_colors();
+    let text =
+        r#"{"_comment": "mine", "DirectoryColor": "Green", "InactiveForegroundColor": null}"#;
+    for layering in [ConfigLayering::Layered, ConfigLayering::UserReplaces] {
+        let (colors, result) = colors_over(&base, text, layering);
+        assert_eq!(colors.directory_color, "Green");
+        assert_eq!(colors.inactive_foreground_color, None);
+        assert_eq!(colors.ok_color, "Cyan", "config.json still counts");
+        assert_eq!(colors.pane_border_color, "Red", "built-in");
+        assert_eq!(result.note.as_deref(), Some("2 colours set"));
+    }
+}
+
+#[test]
+fn no_or_ignored_colors_json_leaves_the_colours_alone() {
+    let base = config_json_colors();
+    let text = r#"{"DirectoryColor": "Green"}"#;
+    let (colors, _) = colors_over(&base, text, ConfigLayering::BuiltInOnly);
+    assert_eq!(json(&colors), json(&base));
+
+    let dir = TempDir::new().expect("tempdir");
+    let mut colors = base.clone();
+    let path = dir.path().join("colors.json");
+    let result = load_colors(&path, ConfigLayering::Layered, &mut colors);
+    assert_eq!(json(&colors), json(&base));
+    assert!(matches!(result.status, ConfigLoadStatus::Default(_)));
+}
+
+#[test]
+fn a_broken_colors_json_is_an_error_and_changes_nothing() {
+    let base = config_json_colors();
+    for text in [
+        "{ not json",
+        "[]",
+        r#"{"OkColor": 3, "DirectoryColor": "Green"}"#,
+    ] {
+        let (colors, result) = colors_over(&base, text, ConfigLayering::Layered);
+        assert_eq!(json(&colors), json(&base), "{text}");
+        assert!(
+            matches!(result.status, ConfigLoadStatus::Error(_)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn misspelt_colors_are_named_in_the_load_report() {
+    let text = r#"{"DirectryColor": "Green", "OkColor": "Bleu"}"#;
+    let (_, result) = colors_over(&ColorScheme::default(), text, ConfigLayering::Layered);
+    let note = result.note.expect("note");
+    assert!(note.contains("unknown key DirectryColor"), "{note}");
+    assert!(note.contains("OkColor: unknown colour \"Bleu\""), "{note}");
+}
+
 #[test]
 fn a_fully_exported_config_behaves_like_no_config() {
     let empty = TempDir::new().expect("tempdir");
@@ -572,11 +650,16 @@ fn reload_resolves_the_same_lists_as_startup() {
     assert_eq!(json(&state.file_type_map), startup_ftm);
     assert_eq!(json(&state.extension_associations), startup_ext);
     assert_eq!(state.config_layers.built_in_function_names, startup_names);
-    // Reload adds config.json in front; the list-type rows must match exactly.
+    // Reload adds config.json and colors.json in front (`main` does at startup); the
+    // list-type rows must match exactly.
     let reload_results: Vec<String> = state
         .config_load_results
         .iter()
-        .filter(|r| r.path.file_name().is_some_and(|n| n != "config.json"))
+        .filter(|r| {
+            r.path
+                .file_name()
+                .is_some_and(|n| n != "config.json" && n != "colors.json")
+        })
         .map(|r| format!("{:?} {:?} {:?}", r.path, r.status, r.note))
         .collect();
     assert_eq!(reload_results, startup_results);

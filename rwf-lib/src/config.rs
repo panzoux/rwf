@@ -705,7 +705,37 @@ pub enum TimeFormat {
     TwelveHour,
 }
 
-/// Color scheme configuration
+/// Every colour name a config file may use; `Bright*` and `Grey` are aliases.
+/// Anything else is drawn as white (`parse_color` in rwf-bin).
+pub const COLOR_NAMES: &[&str] = &[
+    "Black",
+    "Red",
+    "Green",
+    "Yellow",
+    "Blue",
+    "Magenta",
+    "Cyan",
+    "White",
+    "Gray",
+    "Grey",
+    "DarkGray",
+    "DarkGrey",
+    "LightRed",
+    "BrightRed",
+    "LightGreen",
+    "BrightGreen",
+    "LightYellow",
+    "BrightYellow",
+    "LightBlue",
+    "BrightBlue",
+    "LightMagenta",
+    "BrightMagenta",
+    "LightCyan",
+    "BrightCyan",
+];
+
+/// Color scheme configuration: `colors.json`, over the same keys under `Display` in
+/// config.json, where they used to live (see `config_layers::load_colors`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[serde(default)]
@@ -1059,7 +1089,7 @@ pub struct SearchConfig {
     pub case_sensitive: bool,
     /// Use regex patterns by default
     pub use_regex: bool,
-    /// Use migemo search by default
+    /// Match Japanese names from romaji when a migemo dictionary is found
     pub use_migemo: bool,
     /// Path to a migemo dictionary file (or a directory holding one); tried before the default search paths
     #[serde(rename = "DictPath")]
@@ -1093,7 +1123,7 @@ impl Default for SearchConfig {
         Self {
             case_sensitive: false,
             use_regex: false,
-            use_migemo: false,
+            use_migemo: true,
             dict_path: None,
             migemo_library: None,
             search_debounce_ms: 150,
@@ -1208,6 +1238,7 @@ pub struct ConfigManager {
     file_type_map_path: std::path::PathBuf,
     custom_functions_path: std::path::PathBuf,
     context_menu_path: std::path::PathBuf,
+    colors_path: std::path::PathBuf,
 }
 
 impl ConfigManager {
@@ -1224,6 +1255,7 @@ impl ConfigManager {
             file_type_map_path: config_dir.join("file_type_map.json"),
             custom_functions_path: config_dir.join("custom_functions.json"),
             context_menu_path: config_dir.join("context_menu.json"),
+            colors_path: config_dir.join("colors.json"),
         }
     }
 
@@ -1241,6 +1273,7 @@ impl ConfigManager {
             file_type_map_path: config_dir.join("file_type_map.json"),
             custom_functions_path: config_dir.join("custom_functions.json"),
             context_menu_path: config_dir.join("context_menu.json"),
+            colors_path: config_dir.join("colors.json"),
             config_path,
             keybindings_path,
         }
@@ -1338,6 +1371,18 @@ impl ConfigManager {
     /// Get the custom_functions.json path
     pub fn custom_functions_path(&self) -> &std::path::Path {
         &self.custom_functions_path
+    }
+
+    /// The folder the config files are in
+    pub fn config_dir(&self) -> &std::path::Path {
+        self.config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+    }
+
+    /// Get the colors.json path
+    pub fn colors_path(&self) -> &std::path::Path {
+        &self.colors_path
     }
 
     /// Get the context_menu.json path

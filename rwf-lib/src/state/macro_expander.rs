@@ -147,7 +147,17 @@ impl MacroExpander {
         });
 
         // Expand environment variables
-        self.expand_env_vars(&command)
+        command = self.expand_env_vars(&command);
+
+        // Where rwf reads its config. Spelt like variables, not letters: `$C` would
+        // shadow every bare `$C…` environment variable.
+        let manager = crate::config::ConfigManager::new;
+        command = self.expand_macro(&command, "${RWF_CONFIG_DIR}", || {
+            manager().config_dir().display().to_string()
+        });
+        self.expand_macro(&command, "${RWF_COLORS_FILE}", || {
+            manager().colors_path().display().to_string()
+        })
     }
 
     /// Expand `$V"VARNAME"` patterns — cross-platform env var expansion (TWF-compatible).
@@ -296,6 +306,42 @@ mod tests {
     use crate::state::AppConfig;
     use std::path::PathBuf;
     use std::time::SystemTime;
+
+    /// Every built-in "edit … file" opens the file rwf reads, on every OS.
+    #[test]
+    fn edit_functions_name_the_files_rwf_reads() {
+        let state = AppState::new(AppConfig::default());
+        let json = include_str!("../../resources/default_custom_functions.json");
+        let json: serde_json::Value = serde_json::from_str(json).unwrap();
+        let mut opened: Vec<String> = json["Functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["PipeToAction"] == "ExecuteFileWithEditor")
+            .map(|f| {
+                assert!(f.get("OsSpecific").is_none(), "{f}");
+                MacroExpander::new().expand_template(&state, f["Command"].as_str().unwrap())
+            })
+            .collect();
+        opened.sort();
+
+        let manager = crate::config::ConfigManager::new();
+        let menu = |name: &str| manager.config_dir().join(name);
+        let mut expected: Vec<String> = [
+            manager.config_path().to_path_buf(),
+            manager.colors_path().to_path_buf(),
+            manager.keybindings_path().to_path_buf(),
+            manager.custom_functions_path().to_path_buf(),
+            crate::dialog::RegisteredFolderManager::default_path(),
+            menu("menu_clip.json"),
+            menu("menu_config.json"),
+        ]
+        .iter()
+        .map(|path| format!("echo {}", path.display()))
+        .collect();
+        expected.sort();
+        assert_eq!(opened, expected);
+    }
 
     fn create_test_state() -> AppState {
         let config = AppConfig::default();

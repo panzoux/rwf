@@ -43,7 +43,7 @@ The binary will be located at `target/release/rwf`.
 
 On first launch, the application will:
 1. Initialize both panes with your current working directory
-2. Create default configuration files in `~/.config/rwf/` (Linux/macOS) or `%APPDATA%\rwf\` (Windows)
+2. Create default configuration files in `~/.config/rwf/` (Linux), `~/Library/Application Support/rwf/` (macOS) or `%APPDATA%\rwf\` (Windows)
 3. Load TWF-compatible default key bindings
 
 ### Basic Navigation
@@ -300,7 +300,8 @@ the CPU), so measure before keeping it on.
 ## Configuration
 
 Configuration files are stored in:
-- **Linux/macOS**: `~/.config/rwf/`
+- **Linux**: `~/.config/rwf/` (`$XDG_CONFIG_HOME/rwf/` if that is set)
+- **macOS**: `~/Library/Application Support/rwf/`
 - **Windows**: `%APPDATA%\rwf\`
 
 ### How config files layer over the built-in defaults
@@ -310,6 +311,7 @@ rwf ships a built-in version of every config file and **always loads it**. Your 
 | File | Matched by | An entry in your file… |
 |---|---|---|
 | `config.json` | field name | overrides that field |
+| `colors.json` | field name | overrides that colour, also one set in `config.json` |
 | `keybindings.json` | key, per mode | rebinds that key |
 | `custom_functions.json` | `Name` | replaces the built-in of the same name, or adds a new one |
 | `menu_*.json` | file name | replaces the built-in menu of that name as a whole |
@@ -349,19 +351,7 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
     "show_system": false,
     "date_format": "%Y-%m-%d %H:%M",
     "time_format": "TwentyFourHour",
-    "cjk_width": 2,
-    "colors": {
-      "foreground_color": "White",
-      "background_color": "Black",
-      "highlight_foreground_color": "Black",
-      "highlight_background_color": "Cyan",
-      "marked_file_color": "Cyan",
-      "directory_color": "BrightCyan",
-      "pane_border_color": "Red",
-      "ok_color": "Green",
-      "warning_color": "Yellow",
-      "error_color": "Red"
-    }
+    "cjk_width": 2
   },
   "file_operations": {
     "confirm_delete": true,
@@ -372,7 +362,7 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
   "search": {
     "case_sensitive": false,
     "use_regex": false,
-    "use_migemo": false,
+    "use_migemo": true,
     "max_results": 1000
   },
   "ui": {
@@ -386,6 +376,29 @@ The config load report (`Shift+F2` verbose version info, and the `Z` reload mess
 }
 ```
 
+### Colors (`colors.json`)
+
+Only the colours you want to change:
+
+```json
+{
+  "DirectoryColor": "LightGreen",
+  "PaneBorderColor": "DarkGray"
+}
+```
+
+`rwf --export-config-files DIR` writes every key. The names are `Black`, `Red`, `Green`,
+`Yellow`, `Blue`, `Magenta`, `Cyan`, `White`, `Gray`, `DarkGray`, and `Light…` (or `Bright…`)
+of the six hues. A key or name rwf does not know is listed in the load report (`Shift+F2`, `Z`).
+
+Colours used to be set under `Display` in `config.json`. That still works; a colour that is
+also in `colors.json` is taken from there. "edit colors file" in the config menu opens the file.
+If you have your own `menu_config.json`, add the entry to it; the function itself is built in:
+
+```json
+{ "Name": "edit colors file", "Action": "edit colors file" }
+```
+
 ### Migemo (romaji → Japanese file names)
 
 Leap (`F3`) and incremental search match Japanese names from romaji input
@@ -396,6 +409,11 @@ Leap (`F3`) and incremental search match Japanese names from romaji input
    dictionary as is. The 64-bit rwf needs the 64-bit DLL.
 2. **Built-in** (`rustmigemo`) — used when no working C/Migemo library is found.
    Converts the text dictionary on first use (a few seconds, cached afterwards).
+
+Migemo is used whenever a dictionary is found. `"Search": { "UseMigemo": false }` in
+`config.json` turns it off (plain substring matching); the start-up version line then says
+`Migemo: off`. Before 2026-12 this setting was ignored, so a `config.json` exported by an
+older rwf may still carry `false`.
 
 **Getting C/Migemo (Windows)** — rwf does not ship the dictionary (it comes from
 the SKK dictionary and is GPL). Run `scripts\install-migemo.ps1` (add `-WhatIf` to
@@ -519,6 +537,8 @@ Custom functions allow you to define shell commands with macro expansion. rwf sh
 | `$V"NAME"` | Environment variable | `$V"APPDATA"` → the value of `APPDATA` (empty if unset) |
 | `$~` | Home directory | User's home directory |
 | `$#` | File count | Number of files in active pane |
+| `${RWF_CONFIG_DIR}` | Settings folder | The folder rwf reads its config files from, on every OS |
+| `${RWF_COLORS_FILE}` | Colour file in use | Full path of the `colors.json` rwf reads, on every OS |
 
 The four `$M...` macros are `$M` + **what** (`F` = file name, `P` = full path) +
 **how** (`S` = shell form, `L` = list form). All four fall back to the cursor entry
@@ -921,7 +941,7 @@ Press `Shift+Z` to reload configuration without restarting. This reloads:
 - Built-in file-type map (`file_type_map.json`)
 - Custom functions (`custom_functions.json`)
 - Registered folders (`registered_directory.json`)
-- Color schemes
+- Color scheme (`colors.json`)
 
 Press `Y` to launch your configured editor with the main config file for quick editing.
 

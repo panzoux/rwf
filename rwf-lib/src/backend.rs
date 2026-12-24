@@ -28,6 +28,12 @@ pub use archive::MockArchiveHandler;
 /// Trait for filesystem operations
 #[async_trait::async_trait]
 pub trait FilesystemBackend: Send + Sync {
+    /// How long a listing may go without an answer before it is given up;
+    /// `None` = no limit.
+    fn read_timeout(&self) -> Option<std::time::Duration> {
+        Some(local_read_limit::DEFAULT_READ_TIMEOUT)
+    }
+
     /// Read directory contents
     async fn read_directory(
         &self,

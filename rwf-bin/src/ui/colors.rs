@@ -26,3 +26,17 @@ pub fn parse_color(color_str: &str) -> Color {
         _ => Color::White, // Default fallback
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `COLOR_NAMES` decides which names the load report calls unknown.
+    #[test]
+    fn every_listed_name_is_parsed() {
+        for name in rwf_lib::config::COLOR_NAMES {
+            let white = parse_color(name) == Color::White;
+            assert_eq!(white, *name == "White", "{name}");
+        }
+    }
+}

@@ -1073,7 +1073,7 @@ mod tests {
         // and what actually populates `undo_stack`/`redo_stack`.
         async fn run_job<
             B: crate::backend::FilesystemBackend,
-            A: crate::backend::ArchiveHandler,
+            A: crate::backend::ArchiveHandler + 'static,
         >(
             executor: &crate::job::JobExecutor<B, A>,
             rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::job::JobEvent>,

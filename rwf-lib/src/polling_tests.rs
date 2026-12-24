@@ -427,7 +427,7 @@ mod tests {
             now: Instant,
         ) where
             B: crate::backend::FilesystemBackend,
-            A: crate::backend::ArchiveHandler,
+            A: crate::backend::ArchiveHandler + 'static,
         {
             let jobs = tick_at(state, now);
             let job = poll_for(&jobs, ActivePane::Left);
