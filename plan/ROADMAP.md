@@ -1,7 +1,7 @@
 # rwf 強化ロードマップ
 
 **目標**: rwf を twf（C#プロトタイプ）と同等以上の機能・安定性に引き上げ、さらに rwf 独自の強みを確立する
-**現在**: Phase 7（実装済み。残: 7.5〔動作確認→計測→体感〕・7.24・7.25 の実機確認）、Phase 8 の 8.11・8.12 も実機確認待ち
+**現在**: Phase 7 完了。Phase 8 は 8.11（展開のキャンセル・`Ctrl+J`）と 8.12 が実機確認待ち
 
 > **この文書の書き方**: 各行は 1 行の概要とリンクだけにする。経緯・実装メモ・検証記録は
 > 項目ごとの詳細ファイル（`plan/<番号>.<名前>.md`）へ書く。セッションの引き継ぎ・日誌はここに書かない
@@ -133,7 +133,7 @@
 | 7.2 | **コマンドパレット** | `[-]` | ヘルプビューアの検索結果から Enter でアクションを直接実行 | [7.2.command_palette.md](7.2.command_palette.md) |
 | 7.3 | **スマート・ファイルオープナー** | `[x]` | マジックバイト判定・Open With ピッカー・検出タイプ優先の関連付け解決（7.3b 含む） | [7.3.smart_file_opener.md](7.3.smart_file_opener.md) |
 | 7.4 | **バックグラウンド・ディレクトリサイズ計算** | `[-]` | Shift+S で再帰サイズを非同期計算し段階的に表示 | [7.4.calculate_directory_size.md](7.4.calculate_directory_size.md) |
-| 7.5 | **バックグラウンドポーリング（Layer 2）** | `[~]` | アクティブタブの可視ペインをバックグラウンド再読込（ドライブ単位のバックオフ・自動停止）。実装済み、§4 実機検証待ち | [7.5.background_polling.md](7.5.background_polling.md) · [ARCHITECTURE.md（ペイン更新機構）](../docs/ARCHITECTURE.md) |
+| 7.5 | **バックグラウンドポーリング（Layer 2）** | `[x]` | アクティブタブの可視ペインをバックグラウンド再読込（ドライブ単位のバックオフ・自動停止）。実装・実機確認済み | [7.5.background_polling.md](7.5.background_polling.md) · [ARCHITECTURE.md（ペイン更新機構）](../docs/ARCHITECTURE.md) |
 | 7.5b | **ネイティブ FS 監視をポーリングのトリガーに** | `[-]` | 必要が生じるまで実装しない（2026-09-17 決定）。ポーリング方式としての 7.5 設計は完成形 | [7.5b.native_fs_watcher.md](7.5b.native_fs_watcher.md) |
 | 7.6 | **Undo/Redo（トランザクション・ロールバック）** | `[x]` | 操作を Operation Record 化、`Alt+o` の Operation Report から LIFO で Undo/Redo | [UI](7.6.operation_report_ui.md) · [力学](7.6.transactional_rollback.md) |
 | 7.7 | **スマート・トラッシュ** | `[x]` | OS ゴミ箱への移動・復元・空にする・一覧 UI | [7.7.smart_trash.md](7.7.smart_trash.md) |
@@ -151,8 +151,8 @@
 | 7.21 | **メインスレッド上の同期 I/O 監査** | `[x]` | 描画パス・状態遷移から FS 呼び出しを排除し契約テストで固定 | [7.21.main_thread_io_audit.md](7.21.main_thread_io_audit.md) |
 | 7.22 | **起動時ジョブの可視化とエラーダイアログの情報設計** | `[x]` | 読み込みのスピナー表示・構造化エラー種別・読み込み失敗ダイアログ | [7.22.startup_job_visibility.md](7.22.startup_job_visibility.md) |
 | 7.23 | **メインスレッド非ブロッキング化とクリップボード経路の修正** | `[x]` | ジョブ投入口の一本化・セッション復元の FS 排除・ビジーループ解消 | [7.23.main_thread_nonblocking.md](7.23.main_thread_nonblocking.md) |
-| 7.24 | **画像プレビュー・動画サムネイル** | `[~]` | ffmpeg→PPM を長辺 640px でディスクキャッシュし描画時に半ブロックへ縮小（クレート追加ゼロ）。実装済み、実端末確認待ち | [7.24.media_preview.md](7.24.media_preview.md) |
-| 7.25 | **ペイン幅の変更（キー操作）** | `[~]` | `Ctrl+Left/Right` で境界を 2 列ずつ移動・`Ctrl+\|` で均等に戻す（タブ切替から付け替え）、SideBySide にも適用。実装済み、T8 実機確認待ち | [7.25.pane_width_resize.md](7.25.pane_width_resize.md) |
+| 7.24 | **画像プレビュー・動画サムネイル** | `[x]` | ffmpeg→PPM を長辺 640px でディスクキャッシュし描画時に半ブロックへ縮小（クレート追加ゼロ）。実装・実端末確認済み | [7.24.media_preview.md](7.24.media_preview.md) |
+| 7.25 | **ペイン幅の変更（キー操作）** | `[x]` | `Ctrl+Left/Right` で境界を 2 列ずつ移動・`Ctrl+\|` で均等に戻す（タブ切替から付け替え）、SideBySide にも適用。実装・実機確認済み | [7.25.pane_width_resize.md](7.25.pane_width_resize.md) |
 | 7.26 | **設定の多層化（組み込み既定 + ユーザー上書き）** | `[x]` | 全設定ファイルで組み込み既定を常に読み、ユーザーファイルは上書き・追加・`Disabled` だけを書く | [7.26.layered_config.md](7.26.layered_config.md) |
 
 ---
@@ -180,7 +180,7 @@
 | **ユーザー定義マジックバイト表** | Phase 7.3 の内蔵シグネチャテーブルでカバーしきれない形式向けに外部 JSON で拡張可能にする | Phase 8.7 |
 | **libmagic 統合（オプション）** | `magic`クレート経由の完全なマジックバイト判定。libmagic がある環境でのみ有効化（5.6 と同じ任意依存パターン） | Phase 8.8 |
 | **ファイル一覧ペインへの常時タイプ表示** | 7.3 は File Information でのオンデマンド表示のみ。常時表示は都度 I/O コストのため別途検討 | Phase 8.9 |
-| **migemo: C/Migemo ライブラリ優先 + 内蔵 fallback**（実装済み、辞書は `scripts/install-migemo.ps1` で取得） | `migemo.dll` / `libmigemo.so.1` を実行時に読み込み、初回の辞書変換を不要に。無ければ内蔵 `rustmigemo`。辞書探索から cwd 相対を削除（旧前提「Linux でビルド失敗」は CI で否定）。辞書は GPL のため同梱せず本家 release から取得（[計画](8.10.migemo_library.md)） | Phase 8.10 |
+| **migemo: C/Migemo ライブラリ優先 + 内蔵 fallback**（実装・実機確認済み、辞書は `scripts/install-migemo.ps1` で取得） | `migemo.dll` / `libmigemo.so.1` を実行時に読み込み、初回の辞書変換を不要に。無ければ内蔵 `rustmigemo`。辞書探索から cwd 相対を削除（旧前提「Linux でビルド失敗」は CI で否定）。辞書は GPL のため同梱せず本家 release から取得（[計画](8.10.migemo_library.md)） | Phase 8.10 |
 | **7-Zip 外部モジュール対応（アーカイブ形式拡張）**（実装済み、実機確認が一部残り） | 7z.dll/7z.so を実行時に読み込み、ある環境では全形式で 7-Zip を優先（RAR/LZH/ARJ/CAB 等に拡張）。無ければ内蔵へフォールバック。Linux / macOS の RAR は `unrar-ng` で補う（5.3・5.5・5.6 を統合）（[計画](8.11.sevenzip_external.md)） | Phase 8.11 |
 | **実使用で出た要望・不具合 8 件**（実装済み、実機確認待ち） | 画面崩れ、応答しないドライブ、履歴・検索欄・ジャンプの改善（[計画](8.12.dogfood_fixes.md)） | Phase 8.12 |
 | **`#![warn(missing_docs)]` 導入** | M7 で見送り（`model/dialog/` 約262項目・`rwf-bin/src/ui/` 約65項目が未着手） | Phase 8+ |
