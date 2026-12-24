@@ -2071,17 +2071,27 @@ impl AppState {
                 self.jobs.acknowledge_cancel(*job_id);
                 self.forget_cancelled_poll(*job_id);
                 self.finish_jump_collection(*job_id, None);
+                let mut acknowledged = StateUpdateResult::with_ui_change();
                 // The background list must hear about it too. Before pane reads were
                 // registered there this only left the odd cancelled copy "active"; now
                 // every read superseded by navigation would spin its tab forever.
-                if self
+                if let Some(job) = self
                     .background_jobs
                     .get_job(*job_id)
-                    .is_some_and(|j| j.is_active())
+                    .filter(|j| j.is_active())
                 {
+                    if !job.quiet || job.announced {
+                        acknowledged.task_panel_logs.push(format!(
+                            "{} [Job {}] [Tab {}] {}: [WARN] Cancelled",
+                            chrono::Local::now().format("[%H:%M:%S]"),
+                            job.id.short_id,
+                            self.tab_label(job.tab_id),
+                            job.name
+                        ));
+                    }
                     self.background_jobs.mark_job_cancelled(*job_id);
                 }
-                Some(StateUpdateResult::with_ui_change())
+                Some(acknowledged)
             }
             Transition::AnnounceQuietJobs { job_ids } => {
                 let mut result = StateUpdateResult::none();

@@ -952,7 +952,9 @@ Press `Y` to launch your configured editor with the main config file for quick e
 The UI should never block. If it does:
 1. Check log file for errors
 2. Verify worker pool size in config (default: 4)
-3. Cancel long-running jobs with `Ctrl+J` and select job to cancel
+3. Cancel a long-running job in the Job Manager (`Alt+J` or `Ctrl+J`): select it and press `C`.
+   A cancelled extraction keeps the files it had finished and removes the one it was writing;
+   a cancelled compression removes the unfinished archive
 
 ### Files Not Showing
 

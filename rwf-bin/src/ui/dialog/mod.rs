@@ -74,8 +74,8 @@ use wildcard_mark::render_wildcard_mark_dialog;
 use common::{DIALOG_DIM, DIALOG_TEXT};
 
 pub use confirm::{
-    delete_job_name, process_dialog_confirmation, process_dialog_delete, restore_job_name,
-    trash_job_name,
+    create_archive_job_name, delete_job_name, extract_job_name, process_dialog_confirmation,
+    process_dialog_delete, restore_job_name, trash_job_name,
 };
 pub use frame::{centered_rect_abs, render_dialog_buttons, render_dialog_frame};
 pub use job_manager::{

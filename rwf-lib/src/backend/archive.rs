@@ -5,6 +5,7 @@
 //! when 7-Zip's shared library is installed, [`MultiFormatArchiveHandler`] reads
 //! every format it can open through it first (plan/8.11).
 
+mod cancel;
 mod iso;
 mod listing;
 mod sevenzip;
@@ -17,8 +18,8 @@ pub use unrar::RarArchiveHandler;
 
 use crate::model::{FileEntry, Location};
 use anyhow::Result;
+use cancel::{create_archive_file, extract_file_to, Cancellable};
 use sevenzip::{SevenZip, SzError};
-use std::io::Write;
 use tokio_util::sync::CancellationToken;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -192,7 +193,9 @@ impl ArchiveHandler for ZipArchiveHandler {
         cancel_token: &CancellationToken,
     ) -> Result<()> {
         match dest {
-            Location::Local(dest_path) => self.create_zip(sources, dest_path, cancel_token).await,
+            Location::Local(dest_path) => create_archive_file(dest_path, |file| {
+                self.create_zip(sources, dest_path, file, cancel_token)
+            }),
             _ => anyhow::bail!("Archive destination must be local"),
         }
     }
@@ -333,8 +336,7 @@ impl ZipArchiveHandler {
                 std::fs::create_dir_all(parent)?;
             }
 
-            let mut outfile = File::create(dest_path)?;
-            std::io::copy(&mut zip_file, &mut outfile)?;
+            extract_file_to(&mut zip_file, dest_path, cancel_token)?;
         }
 
         Ok(())
@@ -369,8 +371,7 @@ impl ZipArchiveHandler {
                     std::fs::create_dir_all(parent)?;
                 }
 
-                let mut outfile = File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
+                extract_file_to(&mut file, &outpath, cancel_token)?;
             }
         }
 
@@ -417,8 +418,7 @@ impl ZipArchiveHandler {
                         std::fs::create_dir_all(parent)?;
                     }
 
-                    let mut outfile = File::create(&outpath)?;
-                    std::io::copy(&mut file, &mut outfile)?;
+                    extract_file_to(&mut file, &outpath, cancel_token)?;
                 }
             }
         }
@@ -426,21 +426,20 @@ impl ZipArchiveHandler {
         Ok(())
     }
 
-    /// Create a ZIP archive from source files
-    async fn create_zip(
+    /// Create a ZIP archive from source files in `file`, which is open at `dest_path`.
+    /// Cancelling makes reading a source fail, not writing `file`: `ZipWriter` prints
+    /// to stderr, over the screen, when it cannot finish the archive on drop.
+    fn create_zip(
         &self,
         sources: &[Location],
         dest_path: &std::path::Path,
+        file: std::fs::File,
         cancel_token: &CancellationToken,
     ) -> Result<()> {
-        use std::fs::File;
         use std::io::Write;
         use tracing::debug;
 
         debug!("Creating ZIP archive at: {:?}", dest_path);
-        let file = File::create(dest_path)?;
-        debug!("File created successfully");
-
         let mut zip = ZipWriter::new(file);
         let options = SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
@@ -475,8 +474,7 @@ impl ZipArchiveHandler {
                             dir_name,
                             &options,
                             cancel_token,
-                        )
-                        .await?;
+                        )?;
                         debug!("Added directory contents");
                     } else {
                         debug!("Source is a file");
@@ -484,7 +482,7 @@ impl ZipArchiveHandler {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .ok_or_else(|| anyhow::anyhow!("Invalid filename"))?;
-                        self.add_file_to_zip(&mut zip, path, name, &options).await?;
+                        self.add_file_to_zip(&mut zip, path, name, &options, cancel_token)?;
                         debug!("Added file to archive: {}", name);
                     }
                 }
@@ -508,62 +506,53 @@ impl ZipArchiveHandler {
     }
 
     /// Add a file to ZIP archive
-    async fn add_file_to_zip<W: std::io::Write + std::io::Seek>(
+    fn add_file_to_zip<W: std::io::Write + std::io::Seek>(
         &self,
         zip: &mut ZipWriter<W>,
         path: &std::path::Path,
         name: &str,
         options: &SimpleFileOptions,
+        cancel_token: &CancellationToken,
     ) -> Result<()> {
-        use std::fs::File;
-        use std::io::Read;
-
-        zip.start_file(name, *options)?;
-
-        let mut file = File::open(path)?;
-        let mut buffer = Vec::new();
-        file.read_to_end(&mut buffer)?;
-        zip.write_all(&buffer)?;
-
+        let mut file = Cancellable::new(std::fs::File::open(path)?, cancel_token);
+        // ZIP64 sizes have to be announced before the data.
+        let large = std::fs::metadata(path)?.len() >= u64::from(u32::MAX);
+        zip.start_file(name, options.large_file(large))?;
+        std::io::copy(&mut file, zip)?;
         Ok(())
     }
 
     /// Add directory contents to ZIP archive with a prefix
-    fn add_dir_contents_to_zip<'a, W: std::io::Write + std::io::Seek + Send + 'a>(
-        &'a self,
-        zip: &'a mut ZipWriter<W>,
-        dir_path: &'a std::path::Path,
-        prefix: &'a str,
-        options: &'a SimpleFileOptions,
-        cancel_token: &'a CancellationToken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
-        Box::pin(async move {
-            for entry in std::fs::read_dir(dir_path)? {
-                if cancel_token.is_cancelled() {
-                    anyhow::bail!("Operation cancelled");
-                }
-
-                let entry = entry?;
-                let path = entry.path();
-                let file_name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| anyhow::anyhow!("Invalid filename"))?;
-                let name = format!("{}/{}", prefix, file_name);
-
-                if path.is_dir() {
-                    // Add directory entry with trailing slash
-                    zip.add_directory(format!("{}/", name), *options)?;
-                    // Recursively add contents
-                    self.add_dir_contents_to_zip(zip, &path, &name, options, cancel_token)
-                        .await?;
-                } else {
-                    self.add_file_to_zip(zip, &path, &name, options).await?;
-                }
+    fn add_dir_contents_to_zip<W: std::io::Write + std::io::Seek>(
+        &self,
+        zip: &mut ZipWriter<W>,
+        dir_path: &std::path::Path,
+        prefix: &str,
+        options: &SimpleFileOptions,
+        cancel_token: &CancellationToken,
+    ) -> Result<()> {
+        for entry in std::fs::read_dir(dir_path)? {
+            if cancel_token.is_cancelled() {
+                anyhow::bail!("Operation cancelled");
             }
 
-            Ok(())
-        })
+            let path = entry?.path();
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| anyhow::anyhow!("Invalid filename"))?;
+            let name = format!("{}/{}", prefix, file_name);
+
+            if path.is_dir() {
+                // Add directory entry with trailing slash
+                zip.add_directory(format!("{}/", name), *options)?;
+                self.add_dir_contents_to_zip(zip, &path, &name, options, cancel_token)?;
+            } else {
+                self.add_file_to_zip(zip, &path, &name, options, cancel_token)?;
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -650,9 +639,16 @@ impl ArchiveHandler for SevenZArchiveHandler {
                 if cancel_token.is_cancelled() {
                     anyhow::bail!("Operation cancelled");
                 }
-                std::fs::create_dir_all(dest_path)?;
-                sevenz_rust::decompress_file(archive_path, dest_path)
-                    .map_err(|e| anyhow::anyhow!("7z extraction failed: {}", e))
+                let file = Cancellable::new(std::fs::File::open(archive_path)?, cancel_token);
+                sevenz_rust::decompress_with_extract_fn(file, dest_path, |entry, data, path| {
+                    let mut data = Cancellable::new(data, cancel_token);
+                    let done = sevenz_rust::default_entry_extract_fn(entry, &mut data, path);
+                    if done.is_err() && cancel_token.is_cancelled() && !entry.is_directory() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    done
+                })
+                .map_err(|e| anyhow::anyhow!("7z extraction failed: {}", e))
             }
             (
                 Location::Archive {
@@ -678,9 +674,9 @@ impl ArchiveHandler for SevenZArchiveHandler {
         cancel_token: &CancellationToken,
     ) -> Result<()> {
         match dest {
-            Location::Local(dest_path) => {
-                self.create_sevenz(sources, dest_path, cancel_token).await
-            }
+            Location::Local(dest_path) => create_archive_file(dest_path, |file| {
+                self.create_sevenz(sources, file, cancel_token)
+            }),
             _ => anyhow::bail!("Archive destination must be local"),
         }
     }
@@ -785,9 +781,7 @@ impl SevenZArchiveHandler {
         let mut found = false;
         let mut io_error: Option<std::io::Error> = None;
 
-        let mut reader =
-            sevenz_rust::SevenZReader::open(archive_path, sevenz_rust::Password::empty())
-                .map_err(|e| anyhow::anyhow!("Failed to open 7z archive: {}", e))?;
+        let mut reader = open_sevenz(archive_path, cancel_token)?;
 
         reader
             .for_each_entries(|entry, source| {
@@ -798,9 +792,7 @@ impl SevenZArchiveHandler {
                     if let Some(parent) = dest_path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    let mut outfile = std::fs::File::create(&dest_path)?;
-                    std::io::copy(source, &mut outfile)?;
-                    Ok(())
+                    extract_file_to(source, &dest_path, cancel_token)
                 })();
                 if let Err(e) = result {
                     io_error = Some(e);
@@ -835,9 +827,7 @@ impl SevenZArchiveHandler {
         let dest_path = dest_path.to_path_buf();
         let mut io_error: Option<std::io::Error> = None;
 
-        let mut reader =
-            sevenz_rust::SevenZReader::open(archive_path, sevenz_rust::Password::empty())
-                .map_err(|e| anyhow::anyhow!("Failed to open 7z archive: {}", e))?;
+        let mut reader = open_sevenz(archive_path, cancel_token)?;
 
         reader
             .for_each_entries(|entry, source| {
@@ -857,8 +847,7 @@ impl SevenZArchiveHandler {
                         if let Some(parent) = outpath.parent() {
                             std::fs::create_dir_all(parent)?;
                         }
-                        let mut outfile = std::fs::File::create(&outpath)?;
-                        std::io::copy(source, &mut outfile)?;
+                        extract_file_to(source, &outpath, cancel_token)?;
                     }
                     Ok(())
                 })();
@@ -876,13 +865,13 @@ impl SevenZArchiveHandler {
         Ok(())
     }
 
-    async fn create_sevenz(
+    fn create_sevenz(
         &self,
         sources: &[Location],
-        dest_path: &std::path::Path,
+        file: std::fs::File,
         cancel_token: &CancellationToken,
     ) -> Result<()> {
-        let mut writer = sevenz_rust::SevenZWriter::create(dest_path)
+        let mut writer = sevenz_rust::SevenZWriter::new(file)
             .map_err(|e| anyhow::anyhow!("Failed to create 7z archive: {}", e))?;
 
         for source in sources {
@@ -906,6 +895,18 @@ impl SevenZArchiveHandler {
             .map_err(|e| anyhow::anyhow!("Failed to finalize 7z archive: {}", e))?;
         Ok(())
     }
+}
+
+/// Open a 7z archive whose reading stops when `cancel_token` is cancelled.
+fn open_sevenz(
+    path: &std::path::Path,
+    cancel_token: &CancellationToken,
+) -> Result<sevenz_rust::SevenZReader<Cancellable<std::fs::File>>> {
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let file = Cancellable::new(file, cancel_token);
+    sevenz_rust::SevenZReader::new(file, len, sevenz_rust::Password::empty())
+        .map_err(|e| anyhow::anyhow!("Failed to open 7z archive: {}", e))
 }
 
 /// Recursively add a file or directory to a SevenZWriter.
@@ -942,7 +943,7 @@ fn add_path_to_sevenz_writer<W: std::io::Write + std::io::Seek>(
         file_entry.name = arc_name.to_string();
         file_entry.has_stream = true;
         file_entry.size = meta.len();
-        let file = std::fs::File::open(path)?;
+        let file = Cancellable::new(std::fs::File::open(path)?, cancel_token);
         writer
             .push_archive_entry(file_entry, Some(file))
             .map_err(|e| anyhow::anyhow!("7z file entry error: {}", e))?;
@@ -1068,7 +1069,9 @@ impl ArchiveHandler for TarArchiveHandler {
         cancel_token: &CancellationToken,
     ) -> Result<()> {
         match dest {
-            Location::Local(dest_path) => self.create_tar(sources, dest_path, cancel_token).await,
+            Location::Local(dest_path) => create_archive_file(dest_path, |file| {
+                self.create_tar(sources, dest_path, file, cancel_token)
+            }),
             _ => anyhow::bail!("Archive destination must be local"),
         }
     }
@@ -1179,8 +1182,7 @@ fn extract_single_tar_entry<R: std::io::Read>(
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut out = std::fs::File::create(dest_path)?;
-        std::io::copy(&mut entry, &mut out)?;
+        extract_file_to(&mut entry, dest_path, cancel_token)?;
         return Ok(true);
     }
     Ok(false)
@@ -1217,9 +1219,47 @@ fn extract_tar_subdir_from_reader<R: std::io::Read>(
             if let Some(p) = outpath.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            let mut out = std::fs::File::create(&outpath)?;
-            std::io::copy(&mut entry, &mut out)?;
+            extract_file_to(&mut entry, &outpath, cancel_token)?;
         }
+    }
+    Ok(())
+}
+
+/// `tar::Archive::unpack`, but a file that cancelling cut short is removed.
+fn unpack_tar<R: std::io::Read>(
+    reader: R,
+    dest_path: &std::path::Path,
+    cancel_token: &CancellationToken,
+) -> std::io::Result<()> {
+    // As `unpack` does: long paths work on Windows only in the canonical form.
+    let dest = dest_path
+        .canonicalize()
+        .unwrap_or_else(|_| dest_path.to_path_buf());
+    let mut archive = tar::Archive::new(reader);
+    let mut directories = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_dir() {
+            directories.push(entry);
+            continue;
+        }
+        if let Err(e) = entry.unpack_in(&dest) {
+            if cancel_token.is_cancelled() && entry.header().entry_type().is_file() {
+                // Only the plain components, like `unpack_in`: never outside `dest`.
+                let inside: std::path::PathBuf = entry
+                    .path()?
+                    .components()
+                    .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                    .collect();
+                let _ = std::fs::remove_file(dest.join(inside));
+            }
+            return Err(e);
+        }
+    }
+    // Last and deepest first, so that a read-only folder does not block its contents.
+    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut directory in directories {
+        directory.unpack_in(&dest)?;
     }
     Ok(())
 }
@@ -1280,21 +1320,14 @@ impl TarArchiveHandler {
             anyhow::bail!("Operation cancelled");
         }
         std::fs::create_dir_all(dest_path)?;
-        let file = std::fs::File::open(archive_path)?;
+        let file = Cancellable::new(std::fs::File::open(archive_path)?, cancel_token);
         match TarArchiveHandler::compression(archive_path) {
             TarCompression::Gz => {
-                let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-                archive
-                    .unpack(dest_path)
-                    .map_err(|e| anyhow::anyhow!("TAR extraction failed: {}", e))
+                unpack_tar(flate2::read::GzDecoder::new(file), dest_path, cancel_token)
             }
-            TarCompression::None => {
-                let mut archive = tar::Archive::new(file);
-                archive
-                    .unpack(dest_path)
-                    .map_err(|e| anyhow::anyhow!("TAR extraction failed: {}", e))
-            }
+            TarCompression::None => unpack_tar(file, dest_path, cancel_token),
         }
+        .map_err(|e| anyhow::anyhow!("TAR extraction failed: {}", e))
     }
 
     async fn extract_tar_file(
@@ -1308,7 +1341,7 @@ impl TarArchiveHandler {
             anyhow::bail!("Operation cancelled");
         }
         let inner_str = inner_path.to_string_lossy().replace('\\', "/");
-        let file = std::fs::File::open(archive_path)?;
+        let file = Cancellable::new(std::fs::File::open(archive_path)?, cancel_token);
         let found = match TarArchiveHandler::compression(archive_path) {
             TarCompression::Gz => extract_single_tar_entry(
                 flate2::read::GzDecoder::new(file),
@@ -1338,7 +1371,7 @@ impl TarArchiveHandler {
         }
         let inner_str = inner_path.to_string_lossy().replace('\\', "/");
         let prefix = format!("{}/", inner_str.trim_end_matches('/'));
-        let file = std::fs::File::open(archive_path)?;
+        let file = Cancellable::new(std::fs::File::open(archive_path)?, cancel_token);
         match TarArchiveHandler::compression(archive_path) {
             TarCompression::Gz => extract_tar_subdir_from_reader(
                 flate2::read::GzDecoder::new(file),
@@ -1352,13 +1385,15 @@ impl TarArchiveHandler {
         }
     }
 
-    async fn create_tar(
+    fn create_tar(
         &self,
         sources: &[Location],
         dest_path: &std::path::Path,
+        file: std::fs::File,
         cancel_token: &CancellationToken,
     ) -> Result<()> {
-        let file = std::fs::File::create(dest_path)?;
+        // `tar` reads the sources itself, so cancelling has to stop the output.
+        let file = Cancellable::new(file, cancel_token);
         match TarArchiveHandler::compression(dest_path) {
             TarCompression::Gz => {
                 let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());

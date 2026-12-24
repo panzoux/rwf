@@ -215,7 +215,7 @@ impl BackgroundJobManager {
     pub fn mark_job_completed(&mut self, job_id: JobId) {
         if let Some(job) = self.jobs.get_mut(&job_id) {
             job.status = JobStatus::Completed;
-            job.progress_percent = 100.0;
+            job.progress_percent = 1.0;
             job.end_time = Some(SystemTime::now());
 
             // Schedule cleanup
@@ -330,6 +330,15 @@ impl BackgroundJobManager {
     /// Get all jobs (active + completed)
     pub fn get_all_jobs(&self) -> impl Iterator<Item = &BackgroundJob> {
         self.jobs.values()
+    }
+
+    /// The jobs in the order the job manager lists them: active ones first, oldest
+    /// first. A job that starts then never moves the ones above it, so the selected
+    /// row keeps naming the same job.
+    pub fn listed_jobs(&self) -> Vec<&BackgroundJob> {
+        let mut jobs: Vec<_> = self.jobs.values().collect();
+        jobs.sort_by_key(|job| (!job.is_active(), job.id.short_id));
+        jobs
     }
 
     /// Get a specific job by ID
@@ -603,14 +612,14 @@ mod tests {
         manager.mark_job_running(spec.id);
 
         let progress = JobProgress {
-            percent: 50.0,
+            percent: 0.5,
             message: "Processing...".to_string(),
             current_operation_detail: "file.txt".to_string(),
         };
         manager.update_progress(spec.id, progress);
 
         let job = manager.get_job(spec.id).unwrap();
-        assert_eq!(job.progress_percent, 50.0);
+        assert_eq!(job.progress_percent, 0.5);
         assert_eq!(job.progress_message, "Processing...");
         assert_eq!(job.current_operation_detail, "file.txt");
     }
@@ -634,7 +643,7 @@ mod tests {
 
         let job = manager.get_job(spec.id).unwrap();
         assert_eq!(job.status, JobStatus::Completed);
-        assert_eq!(job.progress_percent, 100.0);
+        assert_eq!(job.progress_percent, 1.0);
         assert!(job.end_time.is_some());
     }
 

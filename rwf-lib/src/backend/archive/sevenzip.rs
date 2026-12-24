@@ -183,7 +183,10 @@ fn run(
     let indices: Vec<u32> = plan.iter().map(|(i, _, _)| *i).collect();
     let lookup: std::collections::HashMap<u32, (Option<PathBuf>, bool)> =
         plan.into_iter().map(|(i, p, d)| (i, (p, d))).collect();
+    // The file being written, to remove if the run stops inside it.
+    let mut writing: Option<PathBuf> = None;
     let mut target = |index: u32| -> std::io::Result<Option<Box<dyn std::io::Write + Send>>> {
+        writing = None;
         match lookup.get(&index) {
             Some((Some(path), true)) => {
                 std::fs::create_dir_all(path)?;
@@ -193,12 +196,18 @@ fn run(
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                Ok(Some(file_sink(std::fs::File::create(path)?)))
+                let file = std::fs::File::create(path)?;
+                writing = Some(path.clone());
+                Ok(Some(file_sink(file)))
             }
             _ => Ok(None),
         }
     };
-    let results = a.extract(&indices, &mut target, &|| cancel.is_cancelled())?;
+    let extracted = a.extract(&indices, &mut target, &|| cancel.is_cancelled());
+    if let (Err(_), Some(path)) = (&extracted, &writing) {
+        let _ = std::fs::remove_file(path);
+    }
+    let results = extracted?;
 
     let failed: Vec<(u32, OpResult)> = results
         .into_iter()
