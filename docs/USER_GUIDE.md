@@ -43,7 +43,7 @@ The binary will be located at `target/release/rwf`.
 
 On first launch, the application will:
 1. Initialize both panes with your current working directory
-2. Create default configuration files in `~/.config/rwf/` (Linux/macOS) or `%APPDATA%\rwf\` (Windows)
+2. Create default configuration files in `~/.config/rwf/` (Linux), `~/Library/Application Support/rwf/` (macOS) or `%APPDATA%\rwf\` (Windows)
 3. Load TWF-compatible default key bindings
 
 ### Basic Navigation
@@ -300,7 +300,8 @@ the CPU), so measure before keeping it on.
 ## Configuration
 
 Configuration files are stored in:
-- **Linux/macOS**: `~/.config/rwf/`
+- **Linux**: `~/.config/rwf/` (`$XDG_CONFIG_HOME/rwf/` if that is set)
+- **macOS**: `~/Library/Application Support/rwf/`
 - **Windows**: `%APPDATA%\rwf\`
 
 ### How config files layer over the built-in defaults
@@ -536,6 +537,7 @@ Custom functions allow you to define shell commands with macro expansion. rwf sh
 | `$V"NAME"` | Environment variable | `$V"APPDATA"` → the value of `APPDATA` (empty if unset) |
 | `$~` | Home directory | User's home directory |
 | `$#` | File count | Number of files in active pane |
+| `${RWF_CONFIG_DIR}` | Settings folder | The folder rwf reads its config files from, on every OS |
 | `${RWF_COLORS_FILE}` | Colour file in use | Full path of the `colors.json` rwf reads, on every OS |
 
 The four `$M...` macros are `$M` + **what** (`F` = file name, `P` = full path) +

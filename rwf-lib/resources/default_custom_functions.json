@@ -85,14 +85,10 @@
 
     {
       "Name": "edit config file",
-      "Command": "echo %APPDATA%\\rwf\\config.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/config.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open config.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/config.json" },
-        "macos": { "Command": "echo $~/.config/rwf/config.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit colors file",
@@ -103,58 +99,38 @@
     },
     {
       "Name": "edit keybindings file",
-      "Command": "echo %APPDATA%\\rwf\\keybindings.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/keybindings.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open keybindings.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/keybindings.json" },
-        "macos": { "Command": "echo $~/.config/rwf/keybindings.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit custom functions file",
-      "Command": "echo %APPDATA%\\rwf\\custom_functions.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/custom_functions.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open custom_functions.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/custom_functions.json" },
-        "macos": { "Command": "echo $~/.config/rwf/custom_functions.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit registered directory file",
-      "Command": "echo %APPDATA%\\rwf\\registered_directory.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/registered_directory.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open registered_directory.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/registered_directory.json" },
-        "macos": { "Command": "echo $~/.config/rwf/registered_directory.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit clip menu file",
-      "Command": "echo %APPDATA%\\rwf\\menu_clip.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/menu_clip.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open menu_clip.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/menu_clip.json" },
-        "macos": { "Command": "echo $~/.config/rwf/menu_clip.json" }
-      }
+      "Category": "Config"
     },
     {
       "Name": "edit config menu file",
-      "Command": "echo %APPDATA%\\rwf\\menu_config.json",
+      "Command": "echo ${RWF_CONFIG_DIR}$/menu_config.json",
       "PipeToAction": "ExecuteFileWithEditor",
       "Description": "Open menu_config.json in the configured editor",
-      "Category": "Config",
-      "OsSpecific": {
-        "linux": { "Command": "echo $~/.config/rwf/menu_config.json" },
-        "macos": { "Command": "echo $~/.config/rwf/menu_config.json" }
-      }
+      "Category": "Config"
     },
 
     {

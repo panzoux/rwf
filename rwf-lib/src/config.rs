@@ -1373,6 +1373,13 @@ impl ConfigManager {
         &self.custom_functions_path
     }
 
+    /// The folder the config files are in
+    pub fn config_dir(&self) -> &std::path::Path {
+        self.config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+    }
+
     /// Get the colors.json path
     pub fn colors_path(&self) -> &std::path::Path {
         &self.colors_path
